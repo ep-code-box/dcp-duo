@@ -424,17 +424,24 @@ int voice_pin_bank(int index, void *manager, ResourceAcquire acquire) {
     const char *name = voice_pin_bank_name(index, language == DCP_VOICE_ENGLISH);
     pinned_bank[index] = 1;
     pinning = 1;
-    void *resource = acquire(manager, name);
+    void *resource = GUEST_CALL(void *, acquire, manager, name);
     pinning = 0;
     if (!resource) pinned_bank[index] = 0;
     else printf("Voice Language: keeping %s loaded\n", name);
     return resource != NULL;
 }
 
+static VoiceAcquireObserver acquire_observer;
+void voice_hooks_set_acquire_observer(VoiceAcquireObserver observer) {
+    __atomic_store_n(&acquire_observer, observer, __ATOMIC_RELEASE);
+}
+
 /* At the entry of the resource acquire (rdi = manager, rsi = name): a request for either language's bank of a pinned
  * family also takes a reference on the chosen language's bank, through the same acquire. */
 void GUEST_HOOK_ABI voice_res_acquire_hook(GuestRegs *regs) {
     const char *name = (const char *)(uintptr_t)regs->rsi;
+    const VoiceAcquireObserver observe = __atomic_load_n(&acquire_observer, __ATOMIC_ACQUIRE);
+    if (observe && name) observe(name, regs->rdi);
     if (!name || pinning) return;
     if (routes(DCP_VOICE_PLAYER)) {
         int mode = 0;

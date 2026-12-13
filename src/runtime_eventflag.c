@@ -1,6 +1,7 @@
 /* Kernel event flags (sceKernel*EventFlag), adapted from gr2_pc's runtime_tlg.c. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_wait.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -118,10 +119,13 @@ static ABI int32_t ef_wait(EventFlag *ef,uint64_t pattern,uint32_t mode,uint64_t
     int32_t r=0;
     const int generation=ef->cancel_generation;
     ++ef->waiters;
+    runtime_thread_wait_begin("event flag",(uint64_t)(uintptr_t)ef,__builtin_return_address(0));
     while (!ef->deleted && ef->cancel_generation==generation && !ef_match(ef->bits,pattern,mode)) {
-        int e=timeout_us ? pthread_cond_timedwait(&ef->cond,&ef->lock,&deadline) : pthread_cond_wait(&ef->cond,&ef->lock);
+        int e=dcp_cond_wait(&ef->cond,&ef->lock,timeout_us ? &deadline : NULL,CLOCK_REALTIME,DCP_CANCELLED);
         if (e==ETIMEDOUT) { r=KERR_ETIMEDOUT; break; }
+        if (e==ECANCELED) { r=KERR_ECANCELED; break; }
     }
+    runtime_thread_wait_end();
     --ef->waiters;
     if (ef->deleted) r=KERR_ESRCH;
     else if (ef->cancel_generation!=generation) { r=KERR_ECANCELED; if (result) *result=ef->bits; }

@@ -8,8 +8,9 @@ Friend	Amigo
 Host	Anfitrião
 This player is using an incompatible version of Dragon's Crown Pro PC.	Este jogador está usando uma versão incompatível de Dragon's Crown Pro PC.
 more friends are listed in the launcher.	amigos a mais estão listados no launcher.
-Press A or Enter to run it.	Pressione A ou Enter para executar.
-Press A or Enter to copy it.	Pressione A ou Enter para copiar.
+Press %s to run it.	Pressione %s para executar.
+Press %s to copy it.	Pressione %s para copiar.
+%s or Enter	%s ou Enter
 OPTIONS	OPÇÕES
 CHEATS	TRAPAÇAS
 F10 Close	F10 Fechar
@@ -27,6 +28,7 @@ Applies after a restart.	Aplica após reiniciar.
 (restart)	(reiniciar)
 Some changes apply after a restart.	Algumas alterações valem após reiniciar.
 D-pad / Arrows  Select	Direcional / Setas  Selecionar
+D-pad  Select	Direcional  Selecionar
 Change	Alterar
 Page	Página
 Add	Adicionar
@@ -41,8 +43,9 @@ Runs once each time it is pressed. Nothing is saved.	Executa uma vez a cada vez 
 Cheats are not available for this game build.	As trapaças não estão disponíveis nesta versão do jogo.
 Session only: nothing here is saved to the launcher.	Somente nesta sessão: nada aqui é salvo no launcher.
 Keyboard: type, Backspace to erase, Enter = OK, Esc = cancel	Teclado: digite, Backspace apaga, Enter = OK, Esc = cancelar
-Controller: Cross (A) = OK, Circle (B) = cancel	Controle: Cruz (A) = OK, Círculo (B) = cancelar
-Up/Down or D-pad: choose   Enter or Cross (A): OK   Esc or Circle (B): cancel	Cima/Baixo ou direcional: escolher   Enter ou Cruz (A): OK   Esc ou Círculo (B): cancelar
+Controller: %s = OK, %s = cancel	Controle: %s = OK, %s = cancelar
+Up/Down or D-pad: choose   Enter or %s: OK   Esc or %s: cancel	Cima/Baixo ou direcional: escolher   Enter ou %s: OK   Esc ou %s: cancelar
+D-pad: choose   %s: OK   %s: cancel	Direcional: escolher   %s: OK   %s: cancelar
 Loading shader cache...	Carregando cache de shaders...
 Loading shader cache	Carregando cache de shaders
 Preparing graphics...	Preparando gráficos...
@@ -74,6 +77,7 @@ This port, and where your files and settings live.	Este port e onde ficam seus a
 Enter  Play     Alt+F4  Quit     Ctrl+S  Save	Enter  Jogar     Alt+F4  Sair     Ctrl+S  Salvar
 Save keeps the launcher settings. Play saves them and starts the game.	Salvar guarda as configurações do launcher. Jogar salva e inicia o jogo.
 PC PORT   ·\s\s\s	PORT PARA PC   ·\s\s\s
+ANDROID PORT   ·\s\s\s	PORT PARA ANDROID   ·\s\s\s
 BY SAULOB	POR SAULOB
 Sponsor on GitHub	Patrocinar no GitHub
 Quit	Sair
@@ -124,6 +128,11 @@ Select your Dragon's Crown Pro extracted update folder	Selecione a pasta extraí
 Select your Dragon's Crown Pro update package	Selecione o pacote de atualização de Dragon's Crown Pro
 Open the update folder with eboot.bin and sce_sys, then select it.	Abra a pasta da atualização com eboot.bin e sce_sys e selecione-a.
 Install update	Instalar atualização
+Install game	Instalar jogo
+Reinstall game	Reinstalar jogo
+Choose the game's PS4 package (.pkg), or the folder it was extracted to.	Escolha o pacote PKG do jogo para PS4 ou a pasta em que ele foi extraído.
+Choose the update package (.pkg), or the folder it was extracted to.	Escolha o pacote PKG da atualização ou a pasta em que ele foi extraído.
+Choose the save file or ZIP archive, or the folder that holds SAVE0.DAT.	Escolha o arquivo ou ZIP do save, ou a pasta que contém o SAVE0.DAT.
 Install update...	Instalar atualização...
 Installed versions	Versões instaladas
 Active version	Versão ativa
@@ -219,6 +228,18 @@ OpenGL (Experimental)	OpenGL (Experimental)
 Auto picks the best renderer and Vulkan version this system supports. Vulkan 1.3 is the standard renderer for modern graphics cards. Vulkan 1.2 and 1.1 are experimental modes for older graphics cards and drivers: they can be slower and still need specific hardware features, so not every Vulkan 1.2 or 1.1 card can run them. OpenGL and Direct3D 11 are experimental alternatives that render only part of the game's features. A choice other than Auto is used as is: when it cannot run, the game says what is missing. Takes effect the next time the game starts.	O modo automático escolhe o melhor renderizador e a melhor versão do Vulkan que este sistema suporta. Vulkan 1.3 é o renderizador padrão para placas de vídeo modernas. Vulkan 1.2 e 1.1 são modos experimentais para placas de vídeo e drivers mais antigos: podem ser mais lentos e ainda exigem recursos específicos do hardware, então nem toda placa com Vulkan 1.2 ou 1.1 consegue executá-los. OpenGL e Direct3D 11 são alternativas experimentais que renderizam apenas parte dos recursos do jogo. Uma escolha diferente de Automático é usada como está: quando não pode ser executada, o jogo informa o que está faltando. A alteração vale na próxima vez que o jogo iniciar.
 Direct3D 11 (Experimental)	Direct3D 11 (Experimental)
 Graphics card	Placa de vídeo
+The graphics card the game found the last time it started.	A placa de vídeo que o jogo encontrou na última vez que iniciou.
+Known after the game starts once	Conhecida depois que o jogo iniciar uma vez
+Vulkan driver	Driver Vulkan
+Turnip	Turnip
+System	Sistema
+Driver at the last start	Driver na última inicialização
+What the game actually ran on the last time it started. Nothing is shown before the first start.	O que o jogo realmente usou na última vez que iniciou. Nada é exibido antes da primeira inicialização.
+Not started yet	Ainda não iniciado
+Vulkan version	Versão do Vulkan
+The Vulkan version the driver reported at the last start.	A versão do Vulkan informada pelo driver na última inicialização.
+Graphics at the last game start	Gráficos na última inicialização do jogo
+The Vulkan driver is chosen automatically: Turnip on supported Adreno GPUs, otherwise the system driver.	O driver Vulkan é escolhido automaticamente: Turnip nas GPUs Adreno compatíveis; nas demais, o driver do sistema.
 Vulkan 1.2 (Experimental)	Vulkan 1.2 (Experimental)
 Vulkan 1.1 (Experimental)	Vulkan 1.1 (Experimental)
 Auto (Recommended)	Automático (Recomendado)
@@ -351,7 +372,26 @@ The buttons the game's prompts show. Xbox rewrites the button pictures in the in
 Xbox prompts are not available for this game build.	Os ícones do Xbox não estão disponíveis para esta versão do jogo.
 PlayStation (original)	PlayStation (original)
 Keyboard	Teclado
-Always on, together with the controller.	Sempre ativo, junto com o controle.
+Keyboard Player	Jogador do teclado
+The player the keyboard plays. Auto shares Player 1 with the first controller, or plays it alone without one, and never takes a player from a controller. Player 1 to 4 keeps that player for the keyboard while another is free; controllers take the others. Disabled turns the keyboard off as a game controller; hotkeys, the Options menu and text entry keep working. Applies at the next game start.	O jogador que o teclado controla. Automático divide o Jogador 1 com o primeiro controle, ou o controla sozinho quando não há controle, e nunca tira um jogador de um controle. Jogador 1 a 4 reserva esse jogador para o teclado enquanto houver outro livre; os controles ficam com os demais. Desativado desliga o teclado como controle do jogo; atalhos, o menu de opções e a digitação de texto continuam funcionando. Vale a partir do próximo início do jogo.
+Auto (Default)	Automático (padrão)
+Player 1	Jogador 1
+Player 2	Jogador 2
+Player 3	Jogador 3
+Player 4	Jogador 4
+Disabled	Desativado
+Controller Assignment	Atribuição de controles
+Chooses the player each connected controller plays. Auto keeps the automatic order. Controllers that Steam Input, DS4Windows or ViGEm add are listed like any other; set one to Disabled to leave it out. An assignment covers every controller of the same model, is kept while the controller is unplugged and applies at the next game start. A controller assigned to a player gets it even where Keyboard Player keeps it; the keyboard then shares that player.	Escolhe o jogador de cada controle conectado. Automático mantém a ordem automática. Controles adicionados pelo Steam Input, DS4Windows ou ViGEm aparecem como qualquer outro; defina um como Desativado para deixá-lo de fora. A atribuição vale para todos os controles do mesmo modelo, é mantida enquanto o controle estiver desconectado e vale a partir da próxima inicialização do jogo. Um controle atribuído a um jogador fica com ele mesmo onde o Jogador do teclado o reserva; o teclado então divide esse jogador.
+Two controllers ask for the same player: the first one detected gets it, and the other takes a free player.	Dois controles pedem o mesmo jogador: o primeiro detectado fica com ele e o outro assume um jogador livre.
+identical controllers: Disabled covers all of them, a player goes to the first detected.	controles idênticos: Desativado vale para todos, um jogador vai para o primeiro detectado.
+saved for controllers that are not connected.	salvas para controles que não estão conectados.
+Detected controllers	Controles detectados
+None. Connect a controller to assign it a player.	Nenhum. Conecte um controle para atribuir um jogador a ele.
+Saved assignments	Atribuições salvas
+Forget	Esquecer
+Forget the assignments of controllers that are not connected?	Esquecer as atribuições dos controles que não estão conectados?
+Forgot the assignments of controllers that are not connected.	Atribuições dos controles desconectados esquecidas.
+The list of saved assignments is full. Forget the ones that are not connected first.	A lista de atribuições salvas está cheia. Esqueça primeiro as dos controles desconectados.
 Keyboard defaults	Padrões do teclado
 Puts the keyboard controls and the port hotkeys back to their defaults.	Restaura os controles do teclado e os atalhos do port ao padrão.
 Reset to defaults	Restaurar padrões
@@ -462,6 +502,16 @@ Keeps logs for normal sessions. Crash diagnostics are always preserved.	Guarda r
 Logs folder	Pasta de registros
 Open the folder containing session and crash logs	Abre a pasta com os registros de sessão e de falhas
 Open logs folder	Abrir pasta de registros
+Selected package	Pacote selecionado
+Copying the selected folder into the app...	Copiando a pasta selecionada para o app...
+No file picker is available on this device.	Nenhum seletor de arquivos está disponível neste dispositivo.
+The selected package cannot be opened.	O pacote selecionado não pode ser aberto.
+The selected package can only be streamed by the app that offers it. Copy it to the device's storage and select it there.	O pacote selecionado só pode ser transmitido pelo app que o oferece. Copie-o para o armazenamento do dispositivo e selecione-o lá.
+The selected folder cannot be read.	A pasta selecionada não pode ser lida.
+No game found: select an extracted PS4 game or update folder (eboot.bin and sce_sys/param.sfo).	Nenhum jogo encontrado: selecione uma pasta extraída de jogo ou de atualização de PS4 (eboot.bin e sce_sys/param.sfo).
+Recovery tools	Ferramentas de recuperação
+Import or check the game and export the diagnostic log outside this launcher, for when it cannot install or start the game.	Importe ou verifique o jogo e exporte o registro de diagnóstico fora deste launcher, para quando ele não conseguir instalar ou iniciar o jogo.
+Open recovery tools	Abrir ferramentas de recuperação
 Port version	Versão do port
 Platform	Plataforma
 Libraries	Bibliotecas
@@ -572,6 +622,8 @@ Refreshing...	Atualizando...
 Updated just now	Atualizado agora
 Updated %s min ago	Atualizado há %s min
 Version unknown	Versão desconhecida
+Unrecognized version	Versão não reconhecida
+Unknown platform	Plataforma desconhecida
 Could not refresh the Lobby.	Não foi possível atualizar o Lobby.
 That player is no longer in the Lobby.	Esse jogador não está mais no Lobby.
 No friends yet. A friend in a room appears in the game's Join Friends Room list.	Nenhum amigo ainda. Um amigo em uma sala aparece na lista Entrar na sala de amigos do jogo.
@@ -696,6 +748,7 @@ The update download failed.	Falha no download da atualização.
 The update helper is missing from this installation.	O auxiliar de atualização não está presente nesta instalação.
 The update helper is missing from this installation. Reinstall this release to enable automatic updates.	O auxiliar de atualização não está presente nesta instalação. Reinstale esta versão para ativar as atualizações automáticas.
 Automatic installation is available in the AppImage build.	A instalação automática está disponível na versão AppImage.
+On Android, install the new release's APK; the app does not replace itself.	No Android, instale o APK da nova versão; o aplicativo não se substitui sozinho.
 The updater has no package name for this build.	O atualizador não tem um nome de pacote para esta compilação.
 The release response is too large.	A resposta da versão é grande demais.
 The game process was already created.	O processo do jogo já foi criado.
@@ -711,6 +764,9 @@ Skip Intro	Pular introdução
 Controller Rumble	Vibração do controle
 Off disables controller vibration.	Desligado desativa a vibração do controle.
 Off disables controller vibration. Applies at the next game start.	Desligado desativa a vibração do controle. Vale a partir do próximo início do jogo.
+Nintendo Controls	Controles Nintendo
+Swaps Cross with Circle and Square with Triangle on every controller. Menu buttons and button pictures are separate settings.	Troca Cruz com Círculo e Quadrado com Triângulo em todos os controles. Os botões dos menus e as imagens dos botões são opções separadas.
+Swaps Cross with Circle and Square with Triangle on every controller. Japanese Menu Buttons and Controller prompts are separate settings. Applies at the next game start.	Troca Cruz com Círculo e Quadrado com Triângulo em todos os controles. Botões de menu japoneses e Ícones do controle são opções separadas. Vale a partir do próximo início do jogo.
 Skip startup logos and the opening movie and go straight to the title screen	Pula os logos iniciais e o vídeo de abertura e vai direto para a tela de título
 Skips startup logos and the opening movie, then starts at the title screen.	Pula os logos iniciais e o vídeo de abertura, depois começa na tela de título.
 Unlock Gallery	Desbloquear Galeria
@@ -718,6 +774,8 @@ Unlocks all Gallery content while enabled without changing save progress	Desbloq
 Unlocks all Gallery content while enabled without changing save progress.	Desbloqueia todo o conteúdo da Galeria enquanto estiver ligado, sem alterar o progresso salvo.
 Enable Boss Battle	Ativar Batalha de Chefes
 Share Boss Battle Statistics	Compartilhar estatísticas da Batalha de Chefes
+Share Device Diagnostics	Compartilhar diagnósticos do dispositivo
+Sends one anonymous report after each game run: Android version, device and SoC model, GPU, graphics driver, RAM size group, display, render resolution, game and app version, frame rate and frame times, memory use, and how the run ended (normal exit, crash, freeze). No account, name, save, log, serial number or other device identifier is sent. Off discards reports not sent yet. Bug reports are separate and always ask first.	Envia um relatório anônimo após cada sessão de jogo: versão do Android, modelo do aparelho e do SoC, GPU, driver gráfico, faixa de RAM, tela, resolução de renderização, versão do jogo e do app, taxa de quadros e tempos de quadro, uso de memória e como a sessão terminou (saída normal, travamento, congelamento). Nenhuma conta, nome, save, log, número de série ou outro identificador do aparelho é enviado. Desligado descarta os relatórios ainda não enviados. Os relatórios de bug são separados e sempre perguntam antes.
 Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the community server, also without Online Play. No save, inventory or name is sent, and these statistics are never shown in public rankings: the Leaderboards come from Online Play. Off discards results not sent yet. Applies at the next game start.	Envia seus resultados da Batalha de Chefes (chefe, classe, nível, dificuldade, resultado, tempo de luta e integridade) ao servidor da comunidade, também sem Jogo Online. Nenhum save, inventário ou nome é enviado, e estas estatísticas nunca aparecem em rankings públicos: os rankings vêm do Jogo Online. Desligado descarta os resultados ainda não enviados. Vale a partir do próximo início do jogo.
 Not available for this build yet: its executable has not been checked.	Ainda não disponível nesta versão: o executável dela ainda não foi verificado.
 Adds Boss Battle to the Dragon's Haven Inn menu, after Report adventurers. Fights there never change campaign progress. Online, only the host needs this option; guests with a compatible version join automatically.	Adiciona Batalha de Chefes ao menu da Dragon's Haven Inn, depois de Report adventurers. As lutas ali nunca alteram o progresso da campanha. Online, só o anfitrião precisa desta opção; convidados com versão compatível entram automaticamente.
@@ -756,6 +814,8 @@ Off: %s confirms and %s cancels in menus. On: %s confirms and %s cancels, as in 
 Swaps Confirm and Cancel in the menus, as in the Japanese release. Combat controls do not change.	Troca Confirmar e Cancelar nos menus, como na versão japonesa. Os controles de combate não mudam.
 Cross	Cruz
 Circle	Círculo
+Square	Quadrado
+Triangle	Triângulo
 60 FPS is the original game rate. 120 and faster draw extra frames between the game's own on supported game builds; game speed and animation timing do not change. 90 shows the last frame again.	60 FPS é a taxa original do jogo. 120 ou mais desenham quadros extras entre os do próprio jogo nas versões compatíveis do jogo; a velocidade do jogo e o tempo das animações não mudam. 90 mostra o último quadro novamente.
 Borderless Fullscreen fills the monitor. F11 also switches it.	Tela cheia sem bordas ocupa todo o monitor. F11 também alterna.
 Enlarges the picture to a bigger window with AMD FidelityFX Super Resolution 1.	Amplia a imagem para uma janela maior com AMD FidelityFX Super Resolution 1.
@@ -1102,6 +1162,7 @@ Edit Appearance	Editar aparência
 Loading appearance...	Carregando aparência...
 Loading Bug Report...	Carregando Relatório de bug...
 Crash detected	Travamento detectado
+Ended abnormally	Encerrado de forma anormal
 Attach crash report	Anexar relatório de travamento
 Includes the crash dump to help diagnose the problem. A crash dump may contain process memory used for diagnostics, and it is not filtered like the log.	Inclui o dump de travamento para ajudar a diagnosticar o problema. Um dump de travamento pode conter memória do processo usada para diagnóstico e não é filtrado como o log.
 The crash dump of this session cannot be sent, so only the log is.	O dump de travamento desta sessão não pode ser enviado, então apenas o log será enviado.
@@ -1123,6 +1184,7 @@ characters	personagens
 No saves found for the installed game	Nenhum save encontrado para o jogo instalado
 This save could not be loaded.	Não foi possível carregar este save.
 Unable to load appearance	Não foi possível carregar a aparência
+Still preparing the character art (%s)...	Ainda preparando a arte do personagem (%s)...
 Back to Character Editor	Voltar ao editor de personagem
 Reset Custom	Restaurar personalizado
 Removes every custom change and shows the base color again.	Remove todas as mudanças personalizadas e volta a mostrar a cor base.
@@ -1469,7 +1531,7 @@ The size of trophy notifications.	O tamanho das notificações de troféus.
 Plays a short chime when a trophy notification appears.	Toca um som curto quando uma notificação de troféu aparece.
 The chime's volume, separate from the game's own volume.	O volume do som, separado do volume do próprio jogo.
 Test Trophy Notification	Testar notificação de troféu
-Shows a sample notification and its sound. Left and right choose the grade; A or Enter shows it. Nothing is unlocked or saved.	Mostra uma notificação de exemplo com o som. Esquerda e direita escolhem a categoria; A ou Enter a mostra. Nada é desbloqueado nem salvo.
+Shows a sample notification and its sound. Left and right choose the grade; %s shows it. Nothing is unlocked or saved.	Mostra uma notificação de exemplo com o som. Esquerda e direita escolhem a categoria; %s a mostra. Nada é desbloqueado nem salvo.
 Test notification shown.	Notificação de teste exibida.
 Trophy Notifications are Off.	As notificações de troféus estão desligadas.
 All Four	Todas as quatro

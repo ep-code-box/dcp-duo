@@ -9,13 +9,15 @@ import { CAPABILITIES, Relay } from './relay.js';
 import { DIFFICULTIES, difficultyCategory } from './difficulty.js';
 import { parsePartyReport } from './party.js';
 import { CommsUsage, commsSummary, parseCommsReport } from './comms_usage.js';
-import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, sampleBucket, versionCategory, SAMPLE_MS }
+import { Metrics, countryCode, integrityCategory, platformBit, platformCategory, reportedPlatform, reportedVersion,
+  sampleBucket, versionCategory, SAMPLE_MS }
   from './metrics.js';
 import { sha256Hex, toHex } from './sha256.js';
 import { BOSS_STATE_ATTR, BossUsage } from './boss_usage.js';
 import { BATCH_MAX as BOSS_REPORT_MAX, BossTelemetry, HARDEST_MIN_SAMPLE, PERIODS as BOSS_PERIODS, TELEMETRY_FORMAT, TIMING_VERSION }
   from './boss_telemetry.js';
 import { STORY_ROLES, STORY_SEEN_PER_ROOM, StoryUsage, storyRole } from './story_usage.js';
+import { DEVICE_DIAGNOSTICS_FORMAT, DeviceDiagnostics, REPORT_BATCH_MAX as DEVICE_REPORT_MAX } from './device_diagnostics.js';
 import { COMMUNITY_TTL_MS, LEADERBOARDS_FORMAT, Leaderboards, NOT_PARTICIPATING, TROPHY_SET } from './leaderboards.js';
 
 export const PROTOCOL = 1;
@@ -88,8 +90,10 @@ const FIRST_ROOM_ID = 4096;
 const LOBBY_NAME = /^[A-Za-z0-9_-]{1,16}$/;
 const LOBBY_PLAYER = /^[0-9a-f]{32}$/;
 const LOBBY_REV = /^[0-9a-f]{16}$/;
-const LOBBY_VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,15}$/;
 const LOBBY_RANK = { incoming: 0, pending: 1, friend: 2, none: 3 };
+const CLIENTS_FORMAT = 2;
+const HELLO_FLAGS = [['story_session', 'story_session'], ['boss_battle_session', 'boss_battle_session'],
+  ['appearance', 'appearance_sync'], ['combat_room', 'combat_room']];
 const DEFAULT_NAME = 'Player';
 // Character integrity (docs/ONLINE.md): bit 0 gameplay cheats, bit 1 gameplay Editor changes, of the characters a client
 // plays. While clean online is required these refuse creating or joining a room; a sign-in, made before any character is
@@ -206,9 +210,28 @@ function merge(old, changes, cap) {
   return [...byId.entries()].sort((a, b) => a[0] - b[0]);
 }
 
-// The port version and platform a client reported, for players to read.
+// What a connection's hello said, as the dashboard lists it. Attachments made by older code may lack any field: a missing
+// one reads as not stated, never as a guess.
+function clientRow(att) {
+  const text = (v) => (typeof v === 'string' ? v : '');
+  const kind = att.presence === false ? 'background' : att.relay === true ? 'game'
+    : att.presence === true && att.launcher === true ? 'launcher' : 'not stated';
+  const flags = HELLO_FLAGS.filter(([key]) => att[key] === true).map(([, label]) => label);
+  if (Number.isInteger(att.integrity_flags)) flags.push('integrity_flags');
+  return { version: text(att.version), platform: text(att.platform),
+    online_protocol: Number.isInteger(att.online_protocol) ? att.online_protocol : null, game: text(att.game), kind,
+    listed: Boolean(att.lobby), in_room: Number.isInteger(att.room) && att.room > 0, flags };
+}
+
+// The port version and platform a client reported, for players to read: empty when not in an official build's form.
 function clientOf(v) {
-  return { version: v?.version ?? '', platform: v?.platform ?? '' };
+  return { version: reportedVersion(v?.version), platform: reportedPlatform(v?.platform) };
+}
+
+// A lobby row's client: a version that was sent but is not in an official form is flagged, never shown or rewritten.
+function lobbyClientOf(att) {
+  const client = clientOf(att);
+  return att.version && !client.version ? { ...client, version_unrecognized: true } : client;
 }
 
 // Only the online protocol decides who plays together; a client that sent none has 0.
@@ -300,6 +323,8 @@ export class Lobby {
     this.bossTelemetry = new BossTelemetry(host.sql, () => host.now(), this.leaderboards);
     if (!this.meta('boss_telemetry_since')) this.setMeta('boss_telemetry_since', host.now());
     if (!this.meta('leaderboards_since')) this.setMeta('leaderboards_since', host.now());
+    this.deviceDiagnostics = new DeviceDiagnostics(host.sql, () => host.now());
+    if (!this.meta('device_diagnostics_since')) this.setMeta('device_diagnostics_since', host.now());
     this.trackFailures = 0;
     this.comms = new CommsUsage(host.sql);
     if (!this.meta('comms_since')) this.setMeta('comms_since', host.now());
@@ -317,6 +342,9 @@ export class Lobby {
       bossReportAll: new RateLimiter(PROTECTION.bossReportAll),
       bossReportAccount: new RateLimiter(PROTECTION.bossReportAccount),
       bossReportAddress: new RateLimiter(PROTECTION.bossReportAddress),
+      deviceReportAll: new RateLimiter(PROTECTION.deviceReportAll),
+      deviceReportAccount: new RateLimiter(PROTECTION.deviceReportAccount),
+      deviceReportAddress: new RateLimiter(PROTECTION.deviceReportAddress),
       leaderboardAll: new RateLimiter(PROTECTION.leaderboardAll),
       leaderboardAccount: new RateLimiter(PROTECTION.leaderboardAccount),
       leaderboardAddress: new RateLimiter(PROTECTION.leaderboardAddress),
@@ -608,6 +636,7 @@ export class Lobby {
     this.bossPrunedAt = now;
     this.track(() => this.bossTelemetry.prune());
     this.track(() => this.leaderboards.prune());
+    this.track(() => this.deviceDiagnostics.prune());
   }
 
   // The next seat grace to end, and while anyone is connected the next usage sample.
@@ -623,10 +652,16 @@ export class Lobby {
 
   // ---- metrics ----
   // What is online now, from the open sockets and the room tables: a player with several connections counts once.
-  liveMetrics() {
+  // Each online account once, by its first presence connection: what the live figures and their breakdowns count.
+  countedPlayers() {
     this.index = null;
     const players = new Map();
     for (const { att } of this.sockets()) if (att.presence && !players.has(att.account)) players.set(att.account, att);
+    return players;
+  }
+
+  liveMetrics() {
+    const players = this.countedPlayers();
     const tally = (pick) => {
       const counts = new Map();
       for (const att of players.values()) counts.set(pick(att), (counts.get(pick(att)) ?? 0) + 1);
@@ -683,8 +718,41 @@ export class Lobby {
   }
 
   metricsSummary() {
-    return { ...this.metrics.summary(this.liveMetrics()), story: this.storySummary(), boss: this.bossSummary(),
-      comms: this.commsSummary(), clean_online_required: this.cleanOnlineRequired };
+    return { ...this.metrics.summary(this.liveMetrics()), clients: this.clientsReport(), story: this.storySummary(),
+      boss: this.bossSummary(), comms: this.commsSummary(), clean_online_required: this.cleanOnlineRequired };
+  }
+
+  // A failure is reported as such: an empty list must only ever mean that nobody is connected.
+  clientsReport() {
+    try {
+      return this.clientBreakdown();
+    } catch (error) {
+      this.host.log(`lobby: client breakdown failed: ${error?.stack ?? error}`);
+      return { format: CLIENTS_FORMAT, error: String(error?.message ?? error) };
+    }
+  }
+
+  // Signed-in connections grouped by what their hello said, verbatim: the hello flags tell which release line a client
+  // was built from whatever version text it reports. `online` counts the accounts this row adds to the live figures, so
+  // the rows of a version add up to its Port version count. No account, name or address leaves this method.
+  clientBreakdown() {
+    const counted = new Set(this.countedPlayers().values());
+    const groups = new Map();
+    for (const { att } of this.sockets()) {
+      const client = clientRow(att);
+      const key = JSON.stringify(client);
+      const group = groups.get(key) ?? { ...client, connections: 0, accounts: new Set(), online: new Set() };
+      group.connections += 1;
+      group.accounts.add(att.account);
+      if (counted.has(att)) group.online.add(att.account);
+      groups.set(key, group);
+    }
+    const rows = [...groups.values()].map(({ accounts, online, ...group }) => ({ ...group, accounts: accounts.size,
+      online: online.size })).sort((a, b) => b.online - a.online || b.connections - a.connections ||
+      a.version.localeCompare(b.version));
+    const all = this.sockets();
+    return { format: CLIENTS_FORMAT, connections: all.length, accounts: new Set(all.map((s) => s.att.account)).size,
+      online: counted.size, rows };
   }
 
   attempt(read) {
@@ -846,6 +914,11 @@ export class Lobby {
       this.host.sql.run('UPDATE rooms SET story_seen = ? WHERE id = ?', JSON.stringify([...seen, att.account]), roomId);
       this.story.record(att.account, att.name, column);
     });
+  }
+
+  // The dashboard's Android section (device_diagnostics.js); only the token-checked admin route reaches it.
+  androidSummary(query) {
+    return { since: Number(this.meta('device_diagnostics_since')), ...this.deviceDiagnostics.summary(query) };
   }
 
   metricsHistory(days) {
@@ -1235,6 +1308,22 @@ export class Lobby {
     bossReportAddress.take(address, now);
   }
 
+  limitDeviceReport(att) {
+    if (this.exempt(att)) return;
+    const now = this.host.now();
+    const address = ipGroup(att.ip);
+    const { deviceReportAll, deviceReportAccount, deviceReportAddress } = this.guards;
+    if (!deviceReportAll.allows('all', now) || !deviceReportAccount.allows(att.account, now) ||
+        !deviceReportAddress.allows(address, now)) {
+      this.diagnose('device_report_limited');
+      if (this.guards.rejects.take(`device_report|${att.account}`, now)) this.track(() => this.deviceDiagnostics.noteRefused('rate_limited'));
+      fail('limit', 'too many device reports');
+    }
+    deviceReportAll.take('all', now);
+    deviceReportAccount.take(att.account, now);
+    deviceReportAddress.take(address, now);
+  }
+
   // Reads only, but a ranking can scan many rows: one budget per account and address, and one for the whole lobby.
   limitLeaderboard(att) {
     if (this.exempt(att)) return;
@@ -1580,7 +1669,8 @@ const HANDLERS = {
     Object.assign(att, { hello: true, account, name, presence, game: msg.game, room: 0, member: 0, online_protocol: online,
       version, platform, relay: msg.relay === true, story_session: msg.story_session === true,
       boss_battle_session: msg.boss_battle_session === true, appearance: msg.appearance === true,
-      combat_room: msg.combat_room === true, integrity_flags: integrity });
+      combat_room: msg.combat_room === true, integrity_flags: integrity,
+      launcher: typeof msg.leaderboard_participation === 'boolean' });
     if (att.relay) this.relays.negotiated();
     if (msg.lobby === true && presence && LOBBY_NAME.test(name)) this.showInLobby(att, now);
     if (typeof msg.leaderboard_participation === 'boolean') {
@@ -1596,6 +1686,7 @@ const HANDLERS = {
         save_integrity: true, integrity_update: true, clean_online_required: this.cleanOnlineRequired,
         ...(att.combat_room ? { combat_room: true } : {}),
         boss_telemetry: TELEMETRY_FORMAT,
+        device_diagnostics: DEVICE_DIAGNOSTICS_FORMAT,
         leaderboards: LEADERBOARDS_FORMAT } };
   },
 
@@ -2038,7 +2129,7 @@ const HANDLERS = {
     const ranked = others.map((e) => ({ e, state: relation(e.att.account) }));
     ranked.sort((a, b) => LOBBY_RANK[a.state] - LOBBY_RANK[b.state]);
     const players = ranked.slice(0, LIMITS.lobbyPlayers).map(({ e, state }) => ({ player: e.att.lobby.player,
-      name: this.displayName(e.att.account, e.att.name), version: LOBBY_VERSION.test(e.att.version) ? e.att.version : '', state }));
+      name: this.displayName(e.att.account, e.att.name), ...lobbyClientOf(e.att), state }));
     const rev = sha256Hex(JSON.stringify(players)).slice(0, 16);
     return rev === msg.rev ? { rev, total: others.length, unchanged: true } : { rev, total: others.length, players };
   },
@@ -2048,6 +2139,18 @@ const HANDLERS = {
   // not kept with the counts. An identical repeat on the same connection is not counted again.
   // Shared Boss Battle results (boss_telemetry.js), from a game or a statistics-only (presence false) connection: always
   // the signed-in account's own. A telemetry failure answers `unavailable` and leaves the rest of the lobby untouched.
+  'device.report'(att, msg) {
+    if (!Array.isArray(msg.reports) || msg.reports.length < 1 || msg.reports.length > DEVICE_REPORT_MAX) fail('bad_request', 'reports');
+    this.limitDeviceReport(att);
+    try {
+      return { results: this.deviceDiagnostics.report(msg.reports) };
+    } catch (error) {
+      this.trackFailures += 1;
+      this.host.log(`lobby: device diagnostics error: ${error?.stack ?? error}`);
+      return fail('unavailable');
+    }
+  },
+
   'boss.report'(att, msg) {
     if (!Array.isArray(msg.events) || msg.events.length < 1 || msg.events.length > BOSS_REPORT_MAX) fail('bad_request', 'events');
     this.limitBossReport(att);

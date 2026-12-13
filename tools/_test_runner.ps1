@@ -139,6 +139,12 @@ function Get-NativeCommand($Test) {
     return [pscustomobject]@{ Skip = ''; File = (Join-Path $buildDir "bin\$($Test.Exe).exe"); Arguments = $Test.Arguments }
 }
 
+# A step whose command or block could not be built: a failure of that step alone, never a skip, and the run goes on.
+function New-StepFailure($Test, $ErrorRecord) {
+    $line = "FAIL: $(Get-TestName $Test) could not be prepared: $($ErrorRecord.Exception.Message)"
+    [pscustomobject]@{ Code = 1; Skip = ''; Lines = @($line); Hidden = @($line); Shown = @(); Streamed = $true }
+}
+
 function Get-TestQuiet($Test) { [bool]($Test.Command -or ($Test.Capture -and $Test.Quiet)) }
 
 function Start-LaneNext($Lane) {
@@ -146,7 +152,13 @@ function Start-LaneNext($Lane) {
     while (-not $Lane.Job -and $Lane.Queue.Count) {
         $Lane.Test = $Lane.Queue.Dequeue()
         $name = Get-TestName $Lane.Test
-        $command = Get-NativeCommand $Lane.Test
+        try { $command = Get-NativeCommand $Lane.Test } catch {
+            $failure = New-StepFailure $Lane.Test $_
+            Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
+            Complete-Test $Lane.Test $failure
+            $script:FinishedRuns.Enqueue([pscustomobject]@{ Test = $Lane.Test; Run = $failure })
+            continue
+        }
         if ($command.Skip) {
             $skipped[$name] = $command.Skip
             Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds -Background
@@ -194,6 +206,18 @@ function Wait-Lanes([string[]]$Names) {
 
 # ---- results
 
+# A failed group's whole output, kept beside the timing history for the next investigation (the console may scroll past it).
+function Save-FailureLog([string]$Name, $Run) {
+    if (-not $script:History -or -not $script:History.Path) { return '' }
+    $directory = Join-Path (Split-Path -Parent $script:History.Path) 'failures'
+    $file = Join-Path $directory ((($Name -replace '[^A-Za-z0-9._-]+', '_').Trim('_')) + '.log')
+    try {
+        New-Item -ItemType Directory -Force -Path $directory | Out-Null
+        Set-Content -LiteralPath $file -Value (@("# $Name ($(Format-ExitCode $Run.Code)), $((Get-Date).ToString('s'))") + @($Run.Lines)) -Encoding utf8
+        return $file
+    } catch { return '' }
+}
+
 # Records a group that ran: capture, failure lists, progress and, for a pass, its duration.
 function Complete-Test($Test, $Run) {
     $name = Get-TestName $Test
@@ -207,6 +231,7 @@ function Complete-Test($Test, $Run) {
         $failed.Add($name)
         if ($Test.Parity) { $parityFailed.Add($name) }
         $exitCodes[$name] = $Run.Code
+        $Run | Add-Member -NotePropertyName LogFile -NotePropertyValue (Save-FailureLog $name $Run) -Force
     }
     $checks = Get-FinalCheckCount @($Run.Lines)
     Complete-ProgressGroup $script:Progress $state $script:Clock.Elapsed.TotalSeconds $checks $name
@@ -222,7 +247,10 @@ function Write-TestResult($Test, $Run, [bool]$Background) {
     if ($Background) { foreach ($line in $(if ($Run.Code -ne 0) { $Run.Lines } else { $Run.Shown })) { Write-Host $line } }
     elseif ($Run.Code -ne 0) { foreach ($line in $Run.Hidden) { Write-Host $line } }
     foreach ($problem in $Run.Problems) { Write-Host $problem -ForegroundColor Red }
-    if ($Run.Code -ne 0) { Write-Host "    FAIL: $name ($(Format-ExitCode $Run.Code))" -ForegroundColor Red }
+    if ($Run.Code -ne 0) {
+        Write-Host "    FAIL: $name ($(Format-ExitCode $Run.Code))" -ForegroundColor Red
+        if ($Run.PSObject.Properties['LogFile'] -and $Run.LogFile) { Write-Host "    output kept in $($Run.LogFile)" -ForegroundColor Red }
+    }
     else { Write-Host '    PASS' -ForegroundColor Green }
 }
 
@@ -230,11 +258,13 @@ function Invoke-Test($Test) {
     $name = Get-TestName $Test
     Start-ProgressGroup $script:Progress $name $script:Clock.Elapsed.TotalSeconds
     Write-Step "Running the $($Test.Title)"
-    if ($Test.Block) { $run = & $Test.Block }
-    else {
-        $command = Get-NativeCommand $Test
-        $run = if ($command.Skip) { $command } else { Invoke-Native $command.File $command.Arguments (Get-TestQuiet $Test) }
-    }
+    try {
+        if ($Test.Block) { $run = & $Test.Block }
+        else {
+            $command = Get-NativeCommand $Test
+            $run = if ($command.Skip) { $command } else { Invoke-Native $command.File $command.Arguments (Get-TestQuiet $Test) }
+        }
+    } catch { $run = New-StepFailure $Test $_ }
     if ($run -is [hashtable]) { $run = [pscustomobject]$run }
     if ($run.Skip) {
         $skipped[$name] = $run.Skip

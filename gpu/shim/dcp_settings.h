@@ -40,7 +40,7 @@ struct Values {
     std::atomic<bool> rcas{true};
     std::atomic<int> rcas_strength{75};
     std::atomic<bool> smaa{false};
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     std::atomic<bool> adaptive_smaa{true}, smaa_suspended{false};
 #endif
     std::string graphics_card; ///< exact Vulkan device name; empty: the first usable device. Set by Load() only
@@ -65,6 +65,9 @@ struct Values {
     std::atomic<int> voice_language{-1}, legacy_japanese_npc_voices{0};
     // Whether the game's vibration requests reach the controllers; the pad reads it on every request.
     std::atomic<bool> controller_rumble{true};
+    std::atomic<bool> nintendo_controls{false};
+    // The launcher's Controller prompts choice (launcher-only): the port's overlays name buttons as the game shows them.
+    std::atomic<bool> xbox_prompts{false};
     // Mouse Controls: the Options menu mirrors it for the running mouse input (dcp_mouse.h).
     std::atomic<bool> mouse_controls{true};
     std::atomic<int> mouse_sensitivity{100};

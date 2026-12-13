@@ -51,11 +51,25 @@ public:
         return DcpPresent::WindowVisibility::Unpack(visibility_bits.load(std::memory_order_relaxed));
     }
     SDL_Window* GetSDLWindow() const { return window; }
-    WindowSystemInfo GetWindowInfo() const { return window_info; }
-#ifdef __ANDROID__
-    /// The activity's current ANativeWindow (null while the app is in the background). SDL replaces it on every
-    /// return to the foreground, so a Vulkan surface made from an older one is lost.
+#ifdef DCP_DUO
     void* CurrentNativeWindow() const;
+    WindowSystemInfo GetWindowInfo() const {
+        auto info = window_info;
+        info.render_surface = CurrentNativeWindow();
+        return info;
+    }
+    uintptr_t SurfaceGeneration() const { return reinterpret_cast<uintptr_t>(CurrentNativeWindow()); }
+    void UnbindSurface() const {}
+#elif defined(__ANDROID__)
+    /// The activity owns the surface and may replace or destroy it: GetWindowInfo binds the published one until
+    /// UnbindSurface, and SurfaceGeneration changes with every replacement.
+    WindowSystemInfo GetWindowInfo() const;
+    u32 SurfaceGeneration() const;
+    void UnbindSurface() const;
+#else
+    WindowSystemInfo GetWindowInfo() const { return window_info; }
+    u32 SurfaceGeneration() const { return 0; }
+    void UnbindSurface() const {}
 #endif
     bool IsOpen() const { return is_open.load(std::memory_order_relaxed); }
     /// Processes pending window events. Returns false once the user closed the window.

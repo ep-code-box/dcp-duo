@@ -2,7 +2,7 @@
 <!-- Dragon's Crown Pro PC, Android arm64 build from source (android/README.md). Its own package, so it installs next
      to other builds. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.dcpsrc.android" android:versionCode="1" android:versionName="1.7.0-android">
+    package="dev.dcpsrc.android" android:versionCode="2" android:versionName="2.0.0-duo">
     <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
     <uses-feature android:glEsVersion="0x00030000" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />

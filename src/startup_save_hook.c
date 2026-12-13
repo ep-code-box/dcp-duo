@@ -56,12 +56,21 @@ void GUEST_HOOK_ABI startup_save_step_hook(GuestRegs *regs) {
         if (category != CATEGORY_OK) return;
         uint64_t owner;
         memcpy(&owner, (const void *)(uintptr_t)(regs->r12 + BLOCK_OWNER_OFFSET), sizeof(owner));
-        accept_fn(block_fn(owner), regs->r12);
+        const uint64_t block = guest_hook_call((uintptr_t)block_fn, &owner, 1);
+        const uint64_t accept_args[2] = {block, regs->r12};
+        guest_hook_call((uintptr_t)accept_fn, accept_args, 2);
     }
 }
 
 size_t startup_save_hook_stub_bytes(void) {
     return guest_hook_stub_size();
+}
+
+int startup_save_hook_wanted(uint64_t size, uint64_t entry) {
+    for (size_t i = 0; i < STARTUP_SAVE_RECORD_COUNT; ++i) {
+        if (size == startup_save_records[i].image.size && entry == startup_save_records[i].image.entry) return 1;
+    }
+    return 0;
 }
 
 int startup_save_hook_install(uint8_t *image, uint64_t size, uint64_t entry, uint8_t *stubs, size_t stubs_size) {

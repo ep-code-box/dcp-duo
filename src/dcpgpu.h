@@ -1,6 +1,7 @@
 /* Interface between the loader/runtime and the video core (shadPS4-derived, gpu/shim/dcpgpu.cpp). */
 #ifndef DCPGPU_H
 #define DCPGPU_H
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -14,6 +15,7 @@ typedef struct {
     uint32_t psf_attributes;    /* param.sfo ATTRIBUTE */
     int32_t width, height;      /* initial window size */
     uint32_t features;          /* DCP_GPU_FEATURE_*: what the game build supports (the Options menu shows only those) */
+    int32_t headless;           /* 1: no window and the Null renderer (--headless test boots) */
 } DcpGpuConfig;
 #define DCP_GPU_FEATURE_RENDER_RESOLUTION (1u << 0)
 #define DCP_GPU_FEATURE_TRUE_ULTRAWIDE (1u << 1)
@@ -28,11 +30,21 @@ int dcpgpu_available(void);
 void dcpgpu_register_kernel(void);
 /* Creates window, renderer and GPU command processor; 0 on success. */
 int dcpgpu_init(const DcpGpuConfig *config);
+typedef struct {
+    uint64_t flips, blank_flips, draws, dispatches;
+    uint32_t width, height; /* the display buffer of the last flip */
+} DcpHeadlessStats;
+/* What the Null renderer of a headless run saw; zeros otherwise. */
+void dcpgpu_headless_stats(DcpHeadlessStats *out);
+/* Structured failure detail from the last failed dcpgpu_init call, or empty string. */
+const char *dcpgpu_last_error(void);
 /* Function for an imported NID ("NID#lib"), or 0 when the video core does not provide it. */
 uintptr_t dcpgpu_resolve(const char *scoped_nid);
 /* Called first by the loader's fault handler: 1 when a GPU page-tracking fault was handled. */
 int dcpgpu_handle_fault(void *context, void *address);
 void dcpgpu_dump_guest_writes(void *context);
+/* How a GPU assertion ends the process (runtime_log_fatal); without it the assertion only logs and exits. */
+void dcpgpu_set_fatal_stop(void (*stop)(const char *what, int status));
 /* Number of symbols registered by the video core (diagnostics). */
 unsigned dcpgpu_symbol_count(void);
 /* Queues the shutdown a closed window performs (clean-exit mark, log finalize, process exit). Callable from any thread;
@@ -49,6 +61,9 @@ void dcpgpu_choice_set_input(uint32_t (*buttons)(void));
 /* Whether the game's vibration reaches the controllers (the Options menu changes it live). */
 int dcpgpu_controller_rumble(void);
 void dcpgpu_set_controller_rumble(int enabled);
+/* Whether Nintendo Controls trades Cross with Circle and Square with Triangle; the Options menu changes it live. */
+int dcpgpu_nintendo_controls(void);
+void dcpgpu_set_nintendo_controls(int enabled);
 /* Marks a DCP_GPU_FEATURE_* the loader learned about after dcpgpu_init (a hook installed or refused). */
 void dcpgpu_set_feature(uint32_t feature, int available);
 /* Advanced Camera's settings as the Options menu last set them (advanced_camera_settings.h). */
@@ -72,6 +87,7 @@ typedef struct {
     int circle;         /* Circle is held, as the game would see it */
     int cross;          /* Cross is held, from the pad or its key */
     int nav;            /* direction keys held: 1 up, 2 down, 4 left, 8 right */
+    int open;           /* open it without the shortcut (Android's game menu) */
 } DcpCommsPadIn;
 typedef struct {
     int hide_dpad_up, hide_cross, hide_circle, neutral_right_stick, neutral_keyboard_axes;
@@ -105,6 +121,23 @@ typedef struct {
     uint64_t frame_wait_ns; /* time the GPU thread waited for a free presentation frame */
 } DcpPresentCounts;
 void dcpgpu_present_counts(DcpPresentCounts *out);
+/* This run's presented-frame intervals in the buckets of gpu/shim/dcp_frame_histogram.h, while the game screen was
+ * shown; returns how many buckets were copied. */
+size_t dcpgpu_frame_times(uint64_t *buckets, size_t count);
+/* The game image size the presenter last drew (the internal render resolution); 0 x 0 before the first frame. */
+void dcpgpu_render_size(int *width, int *height);
+
+typedef struct {
+    uint64_t draw_calls;
+    uint64_t shaders_translated;
+    uint64_t pipelines_created;
+    uint64_t texture_uploads;
+    uint64_t bc_uploads;
+    uint64_t guest_non_black_samples;
+    uint64_t final_non_black_samples;
+} DcpGpuDiagCounters;
+void dcpgpu_set_diag_dir(const char *dir, const char *session_log_path);
+void dcpgpu_diag_counters(DcpGpuDiagCounters *out);
 #ifdef __cplusplus
 }
 #endif

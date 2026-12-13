@@ -9,6 +9,7 @@
 #include <time.h>
 #include <inttypes.h>
 #include "dcp_sdl_compat.h"
+#include "boot_tables.h"
 #include "dcp_build_id.h"
 #include "dcp_video_backend.h"
 #include "runtime.h"
@@ -56,6 +57,7 @@
 #include "dcp_launcher.h"
 #include "headless.h"
 #include "startup_phase.h"
+#include "headless_boot.h"
 #include "fault_origin.h"
 #include "dcp_resolution.h"
 #include "feature_sites.h"
@@ -95,8 +97,8 @@
 #define UC_FP(uc) ((uc)->uc_mcontext.gregs[REG_RBP])
 #define UC_ARG0(uc) ((uc)->uc_mcontext.gregs[REG_RDI])
 #endif
-typedef struct { uint64_t address, size, flags; } Segment;
-typedef struct { uint64_t target, kind, value, addend; } Reloc;
+typedef BootSegment Segment;
+typedef BootReloc Reloc;
 static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
@@ -104,8 +106,8 @@ static const DcpResolution *render_resolution=&dcp_resolutions[0];
 static const DcpAspectRatio *aspect_ratio=&dcp_aspect_ratios[0];
 static DcpResolution render_target;
 static size_t page_size;
-typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
-static LinkedModule modules[16];
+typedef BootModule LinkedModule;
+static LinkedModule modules[BOOT_TABLES_MAX_MODULES];
 static uint64_t module_count;
 static int entered_game;
 static int gpu_enabled;
@@ -139,13 +141,6 @@ static void cheat_benefit(int benefit, uint64_t unit_or_owner) {
 }
 /* For failures after the GPU threads started: exit() would run destructors under them. */
 static void fail_running(const char *message) { fprintf(stderr, "ERROR: %s\n", message); runtime_log_flush(); _exit(1); }
-static uint64_t read64(FILE *f) {
-    unsigned char b[8];
-    if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
-    uint64_t n = 0;
-    for (int i = 7; i >= 0; --i) n = (n << 8) | b[i];
-    return n;
-}
 static size_t round_page(size_t size) { return (size + page_size - 1) & ~(page_size - 1); }
 static void *allocate(size_t size) {
     void *low=runtime_low_map(size,PROT_READ|PROT_WRITE);
@@ -360,6 +355,18 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 static LONG WINAPI unhandled_fault(EXCEPTION_POINTERS *info) { return fatal_exception(info); }
+/* runtime_log_fatal's reporter: a GPU assertion raises no exception, so it gets its own crash report and minidump. */
+static void report_fatal_stop(const char *what, int status) {
+    (void)status;
+    if (__atomic_exchange_n(&fatal_reported,1,__ATOMIC_ACQ_REL)) {
+        /* A fault report owns the process end; it finishes within its bounded dump wait. */
+        Sleep(90000);
+        return;
+    }
+    __atomic_store_n(&fatal_thread,GetCurrentThreadId(),__ATOMIC_RELEASE);
+    runtime_log_flush();
+    dcp_crash_dump_fatal_stop(what);
+}
 /* Guest code reads its TCB with `mov rax, gs:[0]` (the boot image builder rewrote fs:[0]); on Windows
  * the displacement becomes the TEB TLS slot that holds the guest TCB (runtime_thread.c). */
 uint32_t runtime_thread_tcb_offset(void);
@@ -520,10 +527,7 @@ static int sfo_value(const char *path, const char *key, char *text, size_t text_
     return 0;
 }
 static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t bytes) {
-    for (uint64_t i = 0; i < count; ++i)
-        if (address >= segments[i].address && bytes <= segments[i].size &&
-            address - segments[i].address <= segments[i].size - bytes) return 1;
-    return 0;
+    return boot_tables_mapped(segments, count, address, bytes);
 }
 /* Widens the scene pass projections when every condition holds, then installs the guest hooks; logs one line either
  * way and returns 1 when it applied. A site that does not match leaves the image as it was. */
@@ -854,7 +858,7 @@ int main(int argc, char **argv) {
 #endif
     int cpu_only = 0, strict_imports = 0, check_imports = 0;
     unsigned timeout_seconds = 0;
-    int skip_launcher = 0, force_launcher = 0, game_child = 0;
+    int skip_launcher = 0, force_launcher = 0, game_child = 0, headless = 0, original_archives = 0;
     const char *boot=NULL, *content_profile=NULL, *app0=NULL, *user_dir=NULL, *logs_dir=NULL, *log_file=NULL, *launcher_renderer=NULL;
     int first_option = 1;
     if (argc > 1 && strncmp(argv[1], "--", 2)) { boot = argv[1]; first_option = 2; }
@@ -878,10 +882,29 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--dcp-game")) game_child = 1;
         else if (!strcmp(argv[i], "--timeout") && i+1<argc) timeout_seconds=(unsigned)strtoul(argv[++i],NULL,10);
+        else if (!strcmp(argv[i], "--headless")) headless = 1;
+        else if (!strcmp(argv[i], "--headless-original-archives")) original_archives = 1;
         else {
-            fprintf(stderr, "Unknown option: %s\nUsage: %s [boot.bin] [--cpu-only] [--strict-imports] [--check-imports] [--content-profile file] [--app0 dir] [--user dir] [--logs dir] [--log file] [--dcp-skip-launcher] [--launcher] [--launcher-renderer %s] [--timeout seconds]\n       %s --install <PKG or extracted game folder>\n       %s --check-game\n", argv[i], argv[0], LAUNCHER_RENDERER_NAMES, argv[0], argv[0]);
+            fprintf(stderr, "Unknown option: %s\nUsage: %s [boot.bin] [--cpu-only] [--strict-imports] [--check-imports] [--content-profile file] [--app0 dir] [--user dir] [--logs dir] [--log file] [--dcp-skip-launcher] [--launcher] [--launcher-renderer %s] [--timeout seconds] [--headless [--headless-original-archives]]\n       %s --install <PKG or extracted game folder>\n       %s --check-game\n", argv[i], argv[0], LAUNCHER_RENDERER_NAMES, argv[0], argv[0]);
             return 1;
         }
+    }
+    if (headless && (cpu_only || check_imports || game_child)) {
+        fprintf(stderr, "--headless runs the whole boot: it does not go with --cpu-only, --check-imports or --dcp-game\n");
+        return 1;
+    }
+    if (original_archives && !headless) {
+        fprintf(stderr, "--headless-original-archives needs --headless\n");
+        return 1;
+    }
+    /* Headless boots end at the title or at this limit, on every platform. */
+    if (headless && !timeout_seconds) timeout_seconds = 120;
+    if (headless) {
+#ifdef _WIN32
+        _putenv("DCP_AUDIO=none");
+#else
+        setenv("DCP_AUDIO","none",1);
+#endif
     }
     static DcpPaths paths;
     const DcpPathRequest request={boot,content_profile,app0,user_dir,logs_dir};
@@ -911,9 +934,11 @@ int main(int argc, char **argv) {
     } else fprintf(stderr,"Cannot create the log %s\n",log_file ? log_file : paths.logs_dir);
 #ifdef _WIN32
     dcp_crash_dump_install();
+    runtime_log_set_fatal_reporter(report_fatal_stop);
     AddVectoredExceptionHandler(1, vectored_fault);
     SetUnhandledExceptionFilter(unhandled_fault);
 #endif
+    dcpgpu_set_fatal_stop(runtime_log_fatal);
     if (game_child) {
         puts("Startup: game-only child process");
 #ifdef _WIN32
@@ -921,9 +946,10 @@ int main(int argc, char **argv) {
 #endif
     } else log_cpu();
 #ifndef _WIN32
-    if (!cpu_only && !check_imports) dcp_video_backend_prepare(1);
+    if (!cpu_only && !check_imports && !headless) dcp_video_backend_prepare(1);
 #endif
-    if (!cpu_only && !check_imports && !game_child) {
+    if (headless) puts("Startup: headless boot, no launcher, window, audio or controllers");
+    if (!cpu_only && !check_imports && !game_child && !headless) {
         DcpGraphicsCheck check_graphics=cpu_usable;
         int game_process=0;
 #ifdef _WIN32
@@ -964,7 +990,8 @@ int main(int argc, char **argv) {
     if (!dcp_resolve_paths(&request,&paths)) fail(paths.error[0] ? paths.error : "cannot locate the game folders");
     boot=paths.boot; content_profile=paths.content_profile; app0=paths.app0;
     if (!check_imports) dcp_simulate_crash_from_environment();
-    dcp_prepare_sdl_gamepad();
+    if (headless) runtime_pad_ignore_gamepads();
+    else dcp_prepare_sdl_gamepad();
     DcpGameBuild game_build;
     const int known_build=dcp_game_build(paths.image_dir,&game_build);
     printf("DCP: game build %s\n",known_build ? game_build.label : "not a supported build");
@@ -982,7 +1009,7 @@ int main(int argc, char **argv) {
     }
     runtime_online_configure(settings_file,user_dir,known_build ? build_key : NULL);
     comms_session_register();
-    const int discord_presence=!check_imports && !cpu_only && discord_presence_start(settings_file,app0);
+    const int discord_presence=!check_imports && !cpu_only && !headless && discord_presence_start(settings_file,app0);
     render_resolution=&dcp_resolutions[dcp_render_resolution(settings_file,paths.image_dir)];
     aspect_ratio=&dcp_aspect_ratios[dcp_aspect_ratio(settings_file,paths.image_dir)];
     render_target=dcp_render_target(render_resolution,aspect_ratio);
@@ -1002,6 +1029,7 @@ int main(int argc, char **argv) {
     }
     runtime_pad_set_settings(settings_file);
     runtime_pad_set_rumble(dcp_controller_rumble(settings_file));
+    runtime_pad_set_nintendo_controls(dcp_nintendo_controls(settings_file));
     runtime_cheats_set_slot_human(runtime_cheat_seat_human);
     {
         char atlas_table[4200];
@@ -1045,6 +1073,14 @@ int main(int argc, char **argv) {
     if (app0) {
         runtime_file_configure(app0, user_dir ? user_dir : "user");
         dcp_activate_text_language(settings_file,paths.image_dir,app0);
+        if (original_archives) {
+            char error[300];
+            if (headless_boot_original_archives(app0,error,sizeof(error))<0) {
+                char message[400];
+                snprintf(message,sizeof(message),"original archives unavailable: %s",error);
+                fail(message);
+            }
+        }
         char sfo[4096], id[16]="";
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
         if (sfo_value(sfo,"INSTALL_DIR_SAVEDATA",id,sizeof(id),NULL) || sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL))
@@ -1080,93 +1116,28 @@ int main(int argc, char **argv) {
     /* A peer closing the lobby's TLS stream (or a router's UPnP answer) must fail the write, not kill the process. */
     struct sigaction ignore_pipe = {0}; ignore_pipe.sa_handler = SIG_IGN;
     sigemptyset(&ignore_pipe.sa_mask); sigaction(SIGPIPE, &ignore_pipe, NULL);
-    alarm(timeout_seconds); /* 0 disables the watchdog */
+    /* 0 disables the watchdog; a headless boot reports its own timeout first and keeps this as the backstop. */
+    alarm(headless ? timeout_seconds+30 : timeout_seconds);
 #endif
     FILE *f = fopen(boot, "rb");
     if (!f) fail("cannot open boot file; install the game from the launcher first");
-    char magic[8];
-    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, "DCPBOOT1", 8)) fail("bad boot file signature");
-    uint64_t size = read64(f), entry = read64(f), ns = read64(f), nr = read64(f);
-    import_count = read64(f);
-    uint64_t capabilities = read64(f);
-    if (capabilities & ~UINT64_C(1)) fail("unknown runtime capabilities");
+    static BootTables boot_tables;
+    const char *boot_error = boot_tables_read_header(f, &boot_tables);
+    if (boot_error) fail(boot_error);
     dcp_startup_phase("runtime initialization");
-    runtime_start(strict_imports ? 0 : capabilities);
-    if (!size || size > 512*1024*1024 || entry >= size || !ns || ns > 64 || nr > 1000000 || import_count > 100000)
-        fail("boot file limits exceeded");
-    int native_libc=!strict_imports && (capabilities&1);
-    uint64_t main_tls[4]={0};
-    uint64_t nb=0,procparam=0;
-    uint64_t *bindings=calloc(import_count ? import_count : 1,sizeof(*bindings));
-    uint64_t *binding_kinds=calloc(import_count ? import_count : 1,sizeof(*binding_kinds));
-    if (!bindings || !binding_kinds) fail("allocation failed");
-    procparam=read64(f);
-    for (int i=0;i<4;++i) main_tls[i]=read64(f);
-    module_count=read64(f);
-    if (!module_count || module_count>sizeof(modules)/sizeof(*modules)) fail("invalid module count");
-    for (uint64_t m=0;m<module_count;++m) {
-        LinkedModule *x=&modules[m];
-        x->base=read64(f); x->size=read64(f); x->init=read64(f); x->tls_address=read64(f);
-        x->tls_memsz=read64(f); x->tls_filesz=read64(f); x->tls_module=read64(f);
-    }
-    nb=read64(f);
-    if (main_tls[1]>main_tls[2] || main_tls[2]>1024*1024 || main_tls[0]>size ||
-        main_tls[1]>size-main_tls[0] || (main_tls[3] & (main_tls[3]-1)) || main_tls[3]>4096)
-        fail("invalid eboot TLS metadata");
-    for (uint64_t m=0;m<module_count;++m) {
-        LinkedModule *x=&modules[m];
-        if (x->base>=size || !x->size || x->size>size-x->base || x->init<x->base || x->init-x->base>=x->size ||
-            (x->tls_module && (x->tls_address>=size || x->tls_memsz>size-x->tls_address || x->tls_memsz>1024*1024 ||
-                               x->tls_filesz>x->tls_memsz || x->tls_module<2 || x->tls_module>7)))
-            fail("invalid linked module metadata");
-    }
-    if (nb>import_count) fail("invalid binding count");
-    for (uint64_t i=0;i<nb;++i) {
-        uint64_t index=read64(f),address=read64(f),kind=read64(f);
-        int inside=0;
-        for (uint64_t m=0;m<module_count;++m)
-            if (address>=modules[m].base && address-modules[m].base<modules[m].size) inside=1;
-        if (index>=import_count || !inside || (kind!=1 && kind!=2) || bindings[index]) fail("invalid native binding");
-        bindings[index]=address; binding_kinds[index]=kind;
-    }
-    Segment *segments = calloc(ns, sizeof(*segments));
-    Reloc *relocs = calloc(nr ? nr : 1, sizeof(*relocs));
-    names = calloc(import_count ? import_count : 1, sizeof(*names));
-    if (!segments || !relocs || !names) fail("allocation failed");
-    for (uint64_t i = 0; i < ns; ++i) {
-        segments[i].address = read64(f);
-        segments[i].size = read64(f);
-        segments[i].flags = read64(f);
-        if (segments[i].address > size || segments[i].size > size - segments[i].address ||
-            segments[i].address % page_size || segments[i].flags > 7) fail("bad segment");
-    }
-    if (fread(names, 128, import_count, f) != import_count) fail("truncated import names");
-    for (uint64_t i = 0; i < import_count; ++i)
-        if (!memchr(names[i], 0, 128)) fail("unterminated import name");
-    for (uint64_t i = 0; i < nr; ++i) {
-        relocs[i].target = read64(f);
-        relocs[i].kind = read64(f);
-        relocs[i].value = read64(f);
-        relocs[i].addend = read64(f);
-        if (!mapped(segments, ns, relocs[i].target, 8) || relocs[i].kind > 2 ||
-            (relocs[i].kind && relocs[i].value >= import_count) ||
-            (relocs[i].kind != 2 && relocs[i].addend) || relocs[i].addend >= page_size) fail("bad relocation");
-    }
-    for (uint64_t m=0;m<module_count;++m)
-        if (!mapped(segments,ns,modules[m].init,1) || (modules[m].tls_module && !mapped(segments,ns,modules[m].tls_address,modules[m].tls_memsz)))
-            fail("unmapped module metadata");
-    if (module_count && !mapped(segments,ns,procparam,64)) fail("unmapped procparam");
-    for (uint64_t i=0;i<import_count;++i) {
-        if (!bindings[i]) continue;
-        if (!mapped(segments,ns,bindings[i],1)) fail("unmapped native export");
-        if (binding_kinds[i]==1) {
-            int executable=0;
-            for (uint64_t s=0;s<ns;++s)
-                if ((segments[s].flags&1) && bindings[i]>=segments[s].address &&
-                    bindings[i]-segments[s].address<segments[s].size) executable=1;
-            if (!executable) fail("native function is not executable");
-        }
-    }
+    runtime_start(strict_imports ? 0 : boot_tables.capabilities);
+    if ((boot_error = boot_tables_read_tables(f, page_size, &boot_tables))) fail(boot_error);
+    const uint64_t size = boot_tables.size, entry = boot_tables.entry, ns = boot_tables.segment_count;
+    const uint64_t nr = boot_tables.reloc_count, nb = boot_tables.binding_count, procparam = boot_tables.procparam;
+    import_count = boot_tables.import_count;
+    const int native_libc = !strict_imports && (boot_tables.capabilities & 1);
+    const uint64_t *main_tls = boot_tables.main_tls;
+    uint64_t *bindings = boot_tables.bindings, *binding_kinds = boot_tables.binding_kinds;
+    Segment *segments = boot_tables.segments;
+    Reloc *relocs = boot_tables.relocs;
+    names = boot_tables.names;
+    module_count = boot_tables.module_count;
+    memcpy(modules, boot_tables.modules, sizeof(modules));
     const int ultrawide_wanted=true_ultrawide_requested && dcp_true_ultrawide_applies(aspect_ratio) &&
                                known_build && game_build.true_ultrawide;
     /* Advanced Camera uses True Ultrawide's camera view and frame commit sites, verified wherever those are. */
@@ -1180,7 +1151,7 @@ int main(int argc, char **argv) {
     const size_t ultrawide_stub_bytes = world_hooks_wanted ? ultrawide_hooks_stub_bytes() : 0;
     const size_t exit_game_stub_bytes = known_build && game_build.exit_game ? exit_game_hook_stub_bytes() : 0;
     const int skip_intro_requested=skip_intro_wanted(dcp_skip_intro(settings_file));
-    const size_t skip_intro_stub_area = known_build && skip_intro_requested ? skip_intro_stub_bytes() : 0;
+    const size_t skip_intro_stub_area = known_build && (skip_intro_requested || headless) ? skip_intro_stub_bytes() : 0;
     const int gallery_unlock_requested=gallery_unlock_wanted(dcp_unlock_gallery(settings_file));
     const size_t gallery_unlock_stub_area = known_build && game_build.unlock_gallery && gallery_unlock_requested ? gallery_unlock_stub_bytes() : 0;
     const int early_story_requested=dcp_early_story_online(settings_file);
@@ -1224,6 +1195,7 @@ int main(int argc, char **argv) {
 #endif
         fail("guest memory unavailable before starting GPU or game threads");
     }
+    if (headless && !dcpgpu_available()) fail("--headless needs the video core");
     if (!cpu_only && !dcpgpu_available()) puts("GPU: no video core in this build; running CPU-side only");
     else if (!cpu_only) {
         char title[128]="Dragon's Crown Pro", serial[16]="UNKNOWN", sfo[4096];
@@ -1244,10 +1216,11 @@ int main(int argc, char **argv) {
             if (game_build.unlock_gallery) features|=DCP_GPU_FEATURE_UNLOCK_GALLERY;
             if (boss_battle_build_listed(build_key) || boss_battle_build_searched(build_key)) features|=DCP_GPU_FEATURE_BOSS_BATTLE;
         }
-        DcpGpuConfig gpu={title,serial,user_dir,settings_file,(uint32_t)sdk,attributes,1920,1080,features};
+        DcpGpuConfig gpu={title,serial,user_dir,settings_file,(uint32_t)sdk,attributes,1920,1080,features,headless};
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (dcpgpu_init(&gpu)) fail("GPU initialization failed");
-        printf("GPU: window and presenter ready; SDK 0x%08x, %u HLE symbols\n",(unsigned)sdk,dcpgpu_symbol_count());
+        printf("GPU: %s ready; SDK 0x%08x, %u HLE symbols\n",headless ? "Null renderer" : "window and presenter",(unsigned)sdk,
+               dcpgpu_symbol_count());
 #ifdef _WIN32
         module_diagnostics_report();
 #endif
@@ -1333,7 +1306,9 @@ int main(int argc, char **argv) {
             exit_game_located=dcp_resolve_exit_game(&game_build,&view,&exit_game_sites,exit_game_failure,sizeof(exit_game_failure));
         if (known_build)
             early_story_located=dcp_resolve_early_story(&game_build,&view,&early_story_sites,early_story_failure,sizeof(early_story_failure));
+#ifdef DCP_DUO
         dungeon_objects_set_image(image,size);
+#endif
         if (known_build) ai_cooking_failure=ai_cooking_locate(image,size,build_key,&ai_cooking_sites);
     }
     if (check_imports) {
@@ -1430,6 +1405,10 @@ int main(int argc, char **argv) {
     const int skip_intro_applied=skip_intro_install(image,size,entry,known_build ? build_key : NULL,skip_intro_requested,
                                                     image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes,
                                                     skip_intro_stub_area);
+    if (headless && !skip_intro_requested && known_build)
+        skip_intro_observe_title(image,size,build_key,
+                                 image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes,
+                                 skip_intro_stub_area);
     const int gallery_unlock_applied=gallery_unlock_install(image,size,entry,known_build && game_build.unlock_gallery ? build_key : NULL,
                                                             gallery_unlock_requested,
                                                             image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area,
@@ -1448,13 +1427,18 @@ int main(int argc, char **argv) {
                                            exit_game_stub_bytes);
         } else printf("Exit Game: unavailable, %s\n",exit_game_failure);
     }
+    const char *early_story_unavailable=!known_build?"the build is not supported":!runtime_online_active()?"Online Play is not active":NULL;
     if (known_build && runtime_online_active()) {
-        if (!early_story_located) printf("Early Story Online: not active, %s\n",early_story_failure);
-        else if (early_story_online_install(image,size,entry,&early_story_sites,
+        if (!early_story_located) {
+            printf("Early Story Online: not active, %s\n",early_story_failure);
+            early_story_unavailable=early_story_failure;
+        } else if (early_story_online_install(image,size,entry,&early_story_sites,
                                             image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes+ultrawide_stub_bytes+lzcnt_stub_bytes+party_stub_bytes+exit_game_stub_bytes+skip_intro_stub_area+gallery_unlock_stub_area,
                                             early_story_stub_area))
             early_story_set_hosting(early_story_requested);
+        else early_story_unavailable="its hooks were not installed";
     } else if (known_build && early_story_requested) printf("Early Story Online: off, Online Play is not active\n");
+    early_story_online_log_configuration(early_story_requested,dcp_early_story_online_source(settings_file),online_play,early_story_unavailable);
     boss_battle_set_enabled(dcp_enable_boss_battle(settings_file));
     boss_battle_set_save_guard(runtime_savedata_isolate,runtime_savedata_release);
     boss_battle_record_configure(user_dir);
@@ -1577,7 +1561,12 @@ int main(int argc, char **argv) {
             if (result) fail("module initializer failed");
         }
     }
+    if (headless) {
+        boot_trace_start("Headless boot",app0,image,size);
+        headless_boot_watch(timeout_seconds);
+    } else if (!check_imports && !cpu_only) startup_stall_watch(image,size);
     dcp_startup_phase("guest entry");
+    dcp_startup_milestone(DCP_MILESTONE_GUEST_ENTRY);
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
     entered_game=1;
     struct { uint64_t argc; const char *argv[2]; } params = {1, {"/app0/eboot.bin", NULL}};

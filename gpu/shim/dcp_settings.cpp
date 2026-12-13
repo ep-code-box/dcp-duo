@@ -121,6 +121,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.japanese_menu_buttons = ParseBool(value, v.japanese_menu_buttons);
     } else if (key == "controller_rumble") {
         v.controller_rumble = ParseBool(value, v.controller_rumble);
+    } else if (key == "nintendo_controls") {
+        v.nintendo_controls = ParseBool(value, v.nintendo_controls);
+    } else if (key == "controller_prompts") {
+        v.xbox_prompts = value == "xbox";
     } else if (key == "controller_exit_shortcut") {
         v.controller_exit_shortcut = ParseBool(value, v.controller_exit_shortcut);
     } else if (key == "mouse_pointer_sensitivity") {
@@ -312,13 +316,18 @@ bool Read(const std::string& path, Values& values) {
         return false;
     }
     std::string renderer, legacy;
-    bool has_renderer = false;
+    bool has_renderer = false, has_nintendo = false, legacy_nintendo = false;
     for (std::string line; std::getline(in, line);) {
         std::string key, value;
         if (!ParseLine(line, key, value)) {
             continue;
         }
-        if (key == "renderer") {
+        if (key == "nintendo_controls") {
+            has_nintendo = true;
+            Set(values, key, value);
+        } else if (key.rfind("nintendo_controls_p", 0) == 0) {
+            legacy_nintendo = legacy_nintendo || ParseBool(value, false);
+        } else if (key == "renderer") {
             renderer = value;
             has_renderer = true;
         } else if (key == DcpRenderer::LegacyVulkanCompatibilityKey) {
@@ -330,6 +339,9 @@ bool Read(const std::string& path, Values& values) {
     }
     if (has_renderer) {
         values.renderer = DcpRenderer::Migrate(renderer, legacy);
+    }
+    if (!has_nintendo && legacy_nintendo) {
+        values.nintendo_controls = true;
     }
     return true;
 }

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "skip_intro.h"
+#include "startup_phase.h"
 
 static int failures = 0;
 #define CHECK(cond)                                              \
@@ -79,6 +80,85 @@ static void test_claim(void) {
     skip_intro_arm();
     skip_intro_arm();
     CHECK(skip_intro_claim() == 1 && skip_intro_claim() == 0);
+}
+
+static int title_observed, exit_reports;
+static void observe_title(void) { ++title_observed; }
+static void count_exit_report(void) { ++exit_reports; }
+
+/* The headless boot test's title milestone: set by the title stub's handler, first time only, with or without the
+ * redirect. */
+static void test_title_milestone(void) {
+    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) == -1 && dcp_startup_milestone_ms(DCP_MILESTONE_COUNT) == -1);
+    CHECK(!strcmp(dcp_startup_milestone_name(DCP_MILESTONE_TITLE), "title") &&
+          !strcmp(dcp_startup_milestone_name(DCP_MILESTONE_COUNT), "unknown"));
+    dcp_startup_set_title_observer(observe_title);
+    dcp_startup_milestone(DCP_MILESTONE_GUEST_ENTRY);
+    CHECK(title_observed == 0);
+    skip_intro_title_reached();
+    const long long title = dcp_startup_milestone_ms(DCP_MILESTONE_TITLE);
+    CHECK(title >= 0 && dcp_startup_milestone_ms(DCP_MILESTONE_GUEST_ENTRY) == 0 && title_observed == 1);
+    skip_intro_title_reached();
+    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) == title && title_observed == 1);
+    CHECK(dcp_startup_milestone_ms(DCP_MILESTONE_SYSTEM_FONT) == -1 && skip_intro_claim() == 0);
+}
+
+static char *read_source(const char *relative) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", DCP_SOURCE_DIR, relative);
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *text = size >= 0 ? malloc((size_t)size + 1) : NULL;
+    if (text && fread(text, 1, (size_t)size, f) != (size_t)size) free(text), text = NULL;
+    if (text) text[size] = 0;
+    fclose(f);
+    return text;
+}
+
+/* DCP-YE8YUH's windowed startup report: it stops following the boot at the title and reports once at window close;
+ * the verbose boot trace is the headless boot's only. Runs after test_title_milestone. */
+static void test_startup_stall_report(void) {
+    dcp_startup_set_title_observer(observe_title);
+    skip_intro_title_reached();
+    dcp_startup_milestone(DCP_MILESTONE_SAVE_CHECK);
+    CHECK(title_observed == 1); /* only the first arrival at the title */
+    dcp_startup_set_title_observer(NULL);
+    dcp_startup_exit_report();
+    dcp_startup_set_exit_report(count_exit_report);
+    dcp_startup_exit_report();
+    dcp_startup_exit_report();
+    CHECK(exit_reports == 1);
+
+    char *loader = read_source("src/loader.c");
+    char *trace = read_source("src/headless_boot.cpp");
+    char *phase = read_source("src/startup_phase.c");
+    char *phase_header = read_source("src/startup_phase.h");
+    char *shim = read_source("gpu/shim/dcpgpu.cpp");
+    char *cmake = read_source("CMakeLists.txt");
+    CHECK(loader && trace && phase && phase_header && shim && cmake);
+    if (loader && trace && phase && phase_header && shim && cmake) {
+        CHECK(strstr(loader, "boot_trace_start(\"Headless boot\",app0,image,size);") &&
+              strstr(loader, "} else if (!check_imports && !cpu_only) startup_stall_watch(image,size);"));
+        CHECK(!strstr(loader, "startup_diag") && !strstr(cmake, "startup_diag") && !strstr(shim, "DEBUG_SAULO") &&
+              !strstr(phase, "DEBUG_SAULO") && !strstr(phase_header, "DEBUG_SAULO") && !strstr(trace, "DEBUG_SAULO"));
+        const char *watch = strstr(trace, "extern \"C\" void startup_stall_watch(");
+        const char *next = watch ? strstr(watch + 1, "extern \"C\"") : NULL;
+        CHECK(watch && next && strstr(watch, "g_quiet.store(true") < next &&
+              strstr(watch, "dcp_startup_set_title_observer(StopStallWatch);") < next &&
+              strstr(watch, "dcp_startup_set_exit_report(ReportStall);") < next);
+        /* no archive index and no per-read lines in a windowed run */
+        const char *index = strstr(watch, "IndexArchives(");
+        CHECK(!index || index > next);
+        const char *stop = strstr(trace, "void StopStallWatch()");
+        CHECK(stop && strstr(stop, "runtime_file_set_trace_read_observer(nullptr);") &&
+              strstr(stop, "voice_hooks_set_acquire_observer(nullptr);") && strstr(stop, "track_waits(0);"));
+        const char *report = strstr(trace, "void ReportStall()");
+        CHECK(report && strstr(report, "if (dcp_startup_milestone_ms(DCP_MILESTONE_TITLE) < 0) boot_trace_report("));
+    }
+    free(loader), free(trace), free(phase), free(phase_header), free(shim), free(cmake);
 }
 
 static int32_t rel32_at(const unsigned char *at) {
@@ -415,6 +495,26 @@ static void check_install(unsigned char *image, const unsigned char *before, uin
     CHECK(skip_intro_claim() == 1 && skip_intro_claim() == 0);
 }
 
+/* Skip Intro off in a headless boot: only the title call goes to the title stub; the question, the notice and the
+ * one-shot claim stay as they were. Refusals write nothing. */
+static void check_observe_title(const unsigned char *loaded, uint64_t size, const char *game, const SkipIntroSites *sites) {
+    const size_t stub_bytes = skip_intro_stub_bytes();
+    unsigned char *image = with_stub_room(loaded, size, stub_bytes), *before = with_stub_room(loaded, size, stub_bytes);
+    CHECK(skip_intro_observe_title(image, size, NULL, image + size, stub_bytes) == 0);
+    CHECK(skip_intro_observe_title(image, size, game, image + size, stub_bytes - 1) == 0);
+    CHECK(!memcmp(image, before, size + stub_bytes));
+    CHECK(skip_intro_observe_title(image, size, game, image + size, stub_bytes) == 1);
+    size_t outside = 0;
+    for (uint64_t k = 0; k < size; ++k)
+        outside += image[k] != before[k] && !(k >= sites->title && k < sites->title + SKIP_INTRO_TITLE_CALL_BYTES);
+    CHECK(outside == 0 && image[sites->title] == 0xe8 && call_target(image, (int64_t)sites->title) == (int64_t)size + 56);
+    const uint64_t create = (uint64_t)(uintptr_t)(image + call_target(before, (int64_t)sites->title));
+    int creates = 0;
+    for (uint64_t p = size + 56; p + 8 <= size + stub_bytes; ++p) creates += !memcmp(image + p, &create, 8);
+    CHECK(creates == 1 && skip_intro_claim() == 0);
+    free(image), free(before);
+}
+
 /* Off writes nothing anywhere, and so do the refusals. */
 static void check_untouched(unsigned char *image, const unsigned char *before, uint64_t size, const char *game, uint64_t entry) {
     const size_t stub_bytes = skip_intro_stub_bytes();
@@ -672,6 +772,7 @@ static void test_real_images(void) {
         if (kRealBuilds[i].notice) test_second_notice(loaded[i], size, i);
 
         check_untouched(image, before, size, kRealBuilds[i].game, kRealBuilds[i].entry);
+        check_observe_title(loaded[i], size, kRealBuilds[i].game, &expected);
         check_install(image, before, size, kRealBuilds[i].game, kRealBuilds[i].entry, &expected, kRealBuilds[i].notice);
         printf("%s: startup redirect at 0x%llx, title report at 0x%llx, %s\n", kRealBuilds[i].folder,
                (unsigned long long)expected.redirect, (unsigned long long)expected.title,
@@ -729,6 +830,8 @@ int main(void) {
     printf("Skip Intro tests (startup logos, opening movie, first boot, title transition, all builds)\n");
     test_environment();
     test_claim();
+    test_title_milestone();
+    test_startup_stall_report();
     test_stub_execution();
     test_issue79_model();
     test_real_images();

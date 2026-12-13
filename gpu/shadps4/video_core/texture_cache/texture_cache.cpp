@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <xxhash.h>
 #include "video_core/amdgpu/liverpool.h"
 
 #include "character_highlight.h"
 #include "dcp_amd_water_fix.h"
+#include "dcp_milestone.h"
+#include "dcp_present.h"
 #include "dcp_toggles.h"
 #include "common/assert.h"
 #include "common/debug.h"
@@ -22,7 +25,10 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/aliasing.h"
+#include "video_core/texture_cache/bc_decoder.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/texture_cache/host_compatibility.h"
+#include "video_core/texture_cache/sampler_gc.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/texture_cache/tile_manager.h"
 
@@ -47,12 +53,14 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     trigger_gc_samplers = max_samplers * 3 / 4;
     pressure_gc_samplers = max_samplers * 7 / 8;
     critical_gc_samplers = max_samplers * 15 / 16;
+    DcpPresent::g_progress.sampler_limit.store(max_samplers, std::memory_order_relaxed);
 
     // Set up garbage collection parameters.
     if (!instance.CanReportMemoryUsage()) {
         trigger_gc_memory = 0;
         pressure_gc_memory = DEFAULT_PRESSURE_GC_MEMORY;
         critical_gc_memory = DEFAULT_CRITICAL_GC_MEMORY;
+        DCP_GPU_MILESTONE("Texture cache initialized");
         return;
     }
 
@@ -69,6 +77,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
         std::max<u64>(std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
                       DEFAULT_CRITICAL_GC_MEMORY));
     trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    DCP_GPU_MILESTONE("Texture cache initialized");
 }
 
 TextureCache::~TextureCache() {
@@ -1209,12 +1218,99 @@ bool TextureCache::RefreshImage(Image& image) {
 
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+    if (image.IsBcDecompressed()) {
+        const u8* linear_bc = nullptr;
+        size_t linear_bc_size = image.info.guest_size;
+        Vulkan::StagingBufferRef download_staging{};
+        if (image.info.props.is_tiled) {
+            tile_manager.DetileImage(in_buffer, in_offset, image.info, MemoryType::HostCached,
+                                     &download_staging);
+            scheduler.Finish();
+            download_staging.Invalidate();
+            linear_bc = download_staging.mapped;
+        } else if (!is_gpu_dirty && image.info.guest_address != 0) {
+            linear_bc = std::bit_cast<const u8*>(image.info.guest_address);
+        } else {
+            download_staging =
+                runtime.GetStagingPool().Request(image.info.guest_size, MemoryType::HostCached);
+            const vk::BufferCopy copy_region{
+                .srcOffset = in_offset,
+                .dstOffset = download_staging.offset,
+                .size = image.info.guest_size,
+            };
+            runtime.CopyBuffer(in_buffer, download_staging.buffer, std::span{&copy_region, 1});
+            scheduler.Finish();
+            download_staging.Invalidate();
+            linear_bc = download_staging.mapped;
+        }
+
+        const u32 block_bytes = BcBlockBytes(image.info.pixel_format);
+        const u32 bpp = UncompressedBytesPerPixel(image.info.pixel_format);
+        // bufferOffset must be a multiple of 4 and of the texel size; R8/RG8 mip tails are not.
+        const u64 copy_alignment = std::max<u64>(4, bpp);
+        u64 total_dst_bytes = 0;
+        for (const auto& copy : image_copies) {
+            const u64 slice_bytes =
+                u64(copy.imageExtent.width) * copy.imageExtent.height * bpp;
+            total_dst_bytes = Common::AlignUp(total_dst_bytes, copy_alignment) +
+                              slice_bytes * copy.imageExtent.depth * copy.imageSubresource.layerCount;
+        }
+        auto upload_staging =
+            runtime.GetStagingPool().Request(total_dst_bytes, MemoryType::HostUncached, 16);
+        u64 dst_cursor = 0;
+        for (auto& copy : image_copies) {
+            const u32 row_texels = copy.bufferRowLength ? copy.bufferRowLength : copy.imageExtent.width;
+            const u32 height_texels =
+                copy.bufferImageHeight ? copy.bufferImageHeight : copy.imageExtent.height;
+            const u32 src_row_blocks = Common::DivCeil(row_texels, 4u);
+            const u32 src_col_blocks = Common::DivCeil(height_texels, 4u);
+            const size_t src_slice_stride = size_t(src_row_blocks) * src_col_blocks * block_bytes;
+            const size_t dst_slice_bytes =
+                size_t(copy.imageExtent.width) * copy.imageExtent.height * bpp;
+            const u32 num_slices = copy.imageExtent.depth * copy.imageSubresource.layerCount;
+            const u64 base_src_offset = copy.bufferOffset;
+
+            dst_cursor = Common::AlignUp(dst_cursor, copy_alignment);
+            copy.bufferOffset = upload_staging.offset + dst_cursor;
+            copy.bufferRowLength = 0;
+            copy.bufferImageHeight = 0;
+
+            for (u32 s = 0; s < num_slices; ++s) {
+                const size_t src_off = size_t(base_src_offset) + size_t(s) * src_slice_stride;
+                const size_t src_avail =
+                    src_off < linear_bc_size ? linear_bc_size - src_off : 0;
+                u8* dst_ptr = upload_staging.mapped + dst_cursor;
+                if (!linear_bc ||
+                    !DecompressBcImage2D(image.info.pixel_format, linear_bc + src_off, src_avail,
+                                         copy.imageExtent.width, copy.imageExtent.height,
+                                         src_row_blocks, dst_ptr, dst_slice_bytes)) {
+                    static std::atomic<u32> failures{0};
+                    if (failures.fetch_add(1, std::memory_order_relaxed) < 16) {
+                        LOG_ERROR(Render_Vulkan,
+                                  "BC decode failed ({}, {}x{}, mip {}, slice {}, source offset {} of "
+                                  "{} bytes, guest {:#x}); slice left black",
+                                  vk::to_string(image.info.pixel_format), copy.imageExtent.width,
+                                  copy.imageExtent.height, copy.imageSubresource.mipLevel, s, src_off,
+                                  linear_bc_size, image.info.guest_address);
+                    }
+                    std::memset(dst_ptr, 0, dst_slice_bytes);
+                }
+                dst_cursor += dst_slice_bytes;
+            }
+        }
+        upload_staging.Flush();
+        runtime.UploadImage(&image, upload_staging.buffer, image_copies);
+        Vulkan::PixelDiag::CountTextureUpload(true);
+        return true;
+    }
+
     const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
     for (auto& copy : image_copies) {
         copy.bufferOffset += offset;
     }
 
     runtime.UploadImage(&image, buffer, image_copies);
+    Vulkan::PixelDiag::CountTextureUpload(false);
     return true;
 }
 
@@ -1235,10 +1331,11 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
     const auto [it, new_sampler] = samplers.try_emplace(hash, instance, sampler, border_color_base,
                                                         is_depth, extra_lod_bias);
     if (new_sampler) {
-        samplers.at(hash).lru_id = sampler_lru_cache.Insert(hash, gc_tick);
+        it.value().lru_id = sampler_lru_cache.Insert(hash, gc_tick);
     } else {
         sampler_lru_cache.Touch(it->second.lru_id, gc_tick);
     }
+    it.value().last_use_tick = scheduler.CurrentTick();
 
     return it->second.Handle();
 }
@@ -1418,6 +1515,7 @@ void TextureCache::GarbageCollectImages() {
     DcpStats::Timer gc_timer{DcpStats::t_gc};
     if (instance.CanReportMemoryUsage()) {
         total_used_memory = instance.GetDeviceMemoryUsage();
+        DcpPresent::g_progress.memory_used_bytes.store(total_used_memory, std::memory_order_relaxed);
         // dcp: on integrated GPUs the usage covers system-memory heaps holding much more than
         // images (buffers backing guest memory): against the startup budget it stayed above the
         // critical mark and recent images were evicted on every submission. The driver's current
@@ -1513,43 +1611,65 @@ void TextureCache::GarbageCollectImages() {
 }
 
 void TextureCache::GarbageCollectSamplers() {
+    std::unique_lock lock{samplers_mutex};
     total_used_samplers = samplers.size();
-    if (total_used_samplers < trigger_gc_samplers) {
+    DcpPresent::g_progress.live_samplers.store(total_used_samplers, std::memory_order_relaxed);
+    if (total_used_samplers + retired_samplers.Count() < trigger_gc_samplers) {
         return;
     }
-    std::scoped_lock lock{samplers_mutex};
-    bool pressured = false;
-    bool aggresive = false;
-    u64 ticks_to_destroy = 0;
-    size_t num_deletions = 0;
-
-    const auto configure = [&](bool allow_aggressive) {
-        pressured = total_used_samplers >= pressure_gc_samplers;
-        aggresive = allow_aggressive && total_used_samplers >= critical_gc_samplers;
-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
-        ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
-        num_deletions = aggresive ? 40 : pressured ? 20 : 10;
-    };
-    const auto clean_up = [&](u64 hash) {
-        if (num_deletions == 0) {
-            return true;
-        }
-        --num_deletions;
-        const size_t lru_id = samplers.at(hash).lru_id;
-        samplers.erase(hash);
-        sampler_lru_cache.Free(lru_id);
-        return false;
+    lock.unlock();
+    // Collected samplers exist until their deferred operation runs: run every one the GPU has passed.
+    scheduler.GetWorkSemaphore()->Refresh();
+    const u64 completed_tick = scheduler.GetWorkSemaphore()->KnownGpuTick();
+    scheduler.PopPendingOperations();
+    lock.lock();
+    retired_samplers.Release(completed_tick);
+    total_used_samplers = samplers.size();
+    const auto allocated = [&] { return total_used_samplers + retired_samplers.Count(); };
+    if (allocated() < trigger_gc_samplers) {
+        return;
+    }
+    if (!sampler_gc_reported) {
+        sampler_gc_reported = true;
+        std::printf("GPU: sampler collection started: %llu samplers live, %llu awaiting destruction, device limit %u\n",
+                    (unsigned long long)total_used_samplers, (unsigned long long)retired_samplers.Count(),
+                    instance.GetMaxSamplerAllocationCount());
+    }
+    const SamplerGcThresholds limits{trigger_gc_samplers, pressure_gc_samplers, critical_gc_samplers};
+    // vkDestroySampler requires every submitted command that uses the sampler to be complete.
+    const auto in_flight = [&](u64 hash) { return samplers.at(hash).last_use_tick > completed_tick; };
+    const auto retire = [this](u64 hash) {
+        const auto it = samplers.find(hash);
+        sampler_lru_cache.Free(it->second.lru_id);
+        // A draw stamped before a submit can be recorded into a later tick: destroyed once the GPU passed it.
+        scheduler.DeferOperation([doomed = std::make_shared<Sampler>(std::move(it.value()))] {});
+        retired_samplers.Add(scheduler.CurrentTick());
+        samplers.erase(it);
+        --total_used_samplers;
     };
 
     // Try to remove anything old enough and not high priority.
-    configure(false);
-    sampler_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+    SamplerGcPlan plan = PlanSamplerGc(allocated(), limits, false, gc_tick);
+    CollectSamplers(sampler_lru_cache, gc_tick - plan.ticks_to_destroy, plan.deletions, in_flight, retire);
 
-    if (total_used_samplers >= critical_gc_samplers) {
+    if (allocated() >= critical_gc_samplers) {
         // If we are still over the critical limit, run an aggressive GC
-        configure(true);
-        sampler_lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
+        plan = PlanSamplerGc(allocated(), limits, true, gc_tick);
+        CollectSamplers(sampler_lru_cache, gc_tick - plan.ticks_to_destroy, plan.deletions, in_flight,
+                        retire);
     }
+
+    // Near the device limit, wait for the oldest submitted retirements instead of creating past the limit.
+    const u64 wait_tick =
+        retired_samplers.TickToReach(total_used_samplers, critical_gc_samplers, scheduler.CurrentTick());
+    if (wait_tick == 0) {
+        return;
+    }
+    lock.unlock();
+    scheduler.Wait(wait_tick);
+    scheduler.PopPendingOperations();
+    lock.lock();
+    retired_samplers.Release(wait_tick);
 }
 
 void TextureCache::RunGarbageCollector() {

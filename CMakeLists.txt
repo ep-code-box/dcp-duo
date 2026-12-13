@@ -1,6 +1,15 @@
 cmake_minimum_required(VERSION 3.24)
-project(dragons_crown_pro_pc VERSION 1.7.0 LANGUAGES C CXX)
+project(dragons_crown_pro_pc VERSION 2.0.0 LANGUAGES C CXX)
 set(DCP_PORT_VERSION "${PROJECT_VERSION}")
+
+# The experimental Android package (android/) builds only its native library from this tree.
+option(DCP_DUO "Build the SDL/Box64 dual-screen Android frontend" OFF)
+if (DCP_DUO)
+    add_compile_definitions(DCP_DUO=1)
+elseif (ANDROID)
+    add_subdirectory(android/native)
+    return()
+endif()
 
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "Build with Clang: MSYS2 CLANG64 (tools\\build.ps1) on Windows, tools/build.sh on Linux.")
@@ -60,7 +69,7 @@ find_package(Freetype REQUIRED)
 find_package(Threads REQUIRED)
 
 # Keyboard and mouse bindings and the mouse and touch input state shared by the launcher, the runtime pad and the video core.
-add_library(dcp_keys STATIC src/character_highlight.cpp src/dcp_keys.c src/dcp_mouse.c src/dcp_touchscreen.c src/dcp_pointer_motion.c src/dcp_pad_owner.c)
+add_library(dcp_keys STATIC src/character_highlight.cpp src/dcp_keys.c src/dcp_keyboard_player.c src/dcp_pad_assign.c src/dcp_mouse.c src/dcp_touchscreen.c src/dcp_pointer_motion.c src/dcp_pad_owner.c)
 set_target_properties(dcp_keys PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp_keys PUBLIC src)
 target_link_libraries(dcp_keys PUBLIC SDL3::SDL3)
@@ -87,6 +96,7 @@ endif()
 # The stage the process is in, for the crash report: used by the launcher, the loader and the window thread.
 add_library(dcp_startup_phase STATIC src/startup_phase.c)
 target_include_directories(dcp_startup_phase PUBLIC src)
+target_link_libraries(dcp_startup_phase PUBLIC Threads::Threads)
 target_compile_options(dcp_startup_phase PRIVATE -Wall -Wextra -Werror)
 
 # The port's own text in Portuguese (Brazil), shared by the launcher and the in-game menus.
@@ -118,6 +128,7 @@ set(DCP_RUNTIME_SOURCES
     src/exit_game_text.c
     src/gallery_unlock.c
     src/appearance_hooks.c
+    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c
     src/appearance_net.cpp
     src/appearance_session.cpp
     src/hp_override_hooks.c
@@ -126,10 +137,13 @@ set(DCP_RUNTIME_SOURCES
     src/touch_absolute.c
     src/inn_layout.c
     src/title_layout.c
+    src/guest_cpu_native.c
     src/runtime.c
+    src/runtime_imports.c
     src/runtime_audio.c
     src/runtime_content.c
     src/runtime_dcp.c
+    src/runtime_equeue.c
     src/runtime_eventflag.c
     src/runtime_fiber.c
     src/runtime_file.c
@@ -175,9 +189,9 @@ else()
     set(DCP_PLATFORM_SOURCES src/runtime_log_posix.c)
 endif()
 if (ANDROID)
-    list(APPEND DCP_PLATFORM_SOURCES src/android_guest.c src/android_vulkan.c android/android_main.c android/dash_gles.c android/dbg_mem.c)
+    list(APPEND DCP_PLATFORM_SOURCES src/dungeon_objects.c src/dungeon_assist.c src/android_guest.c src/android_vulkan.c android/android_main.c android/dash_gles.c android/dbg_mem.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/party_pass_guard.c src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/dungeon_objects.c src/dungeon_assist.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/boot_tables.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/party_pass_guard.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/headless_boot.cpp src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 elseif (ANDROID)
@@ -247,6 +261,23 @@ if (WIN32)
     target_compile_options(dcp-crash-dump-tests PRIVATE -Wall -Wextra -Werror)
 endif()
 
+# DCP-B6DQLU: a fatal stop without an exception (a GPU assertion) ends with its status after its crash report (Windows
+# minidump) and a drained log; each case runs in a child process of the test. Not part of the default build.
+add_executable(dcp-fatal-stop-tests EXCLUDE_FROM_ALL tests/fatal_stop_tests.c src/runtime_session_log.c
+    $<$<BOOL:${WIN32}>:src/runtime_log.c src/crash_dump.c> $<$<NOT:$<BOOL:${WIN32}>>:src/runtime_log_posix.c>)
+target_include_directories(dcp-fatal-stop-tests PRIVATE src)
+target_compile_options(dcp-fatal-stop-tests PRIVATE -Wall -Wextra -Werror)
+if (NOT WIN32)
+    target_link_libraries(dcp-fatal-stop-tests PRIVATE Threads::Threads)
+endif()
+
+# DCP-B6DQLU: samplers live until the GPU has finished the submissions that use them (texture cache collection).
+add_executable(dcp-sampler-lifetime-tests EXCLUDE_FROM_ALL tests/sampler_lifetime_tests.cpp)
+set_target_properties(dcp-sampler-lifetime-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-sampler-lifetime-tests PRIVATE gpu/shadps4)
+target_compile_definitions(dcp-sampler-lifetime-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-sampler-lifetime-tests PRIVATE -Wall -Wextra -Werror)
+
 # Focused tests of the online layer: JSON, identity, STUN, the lobby link against a local lobby and the peer transport
 # over loopback (tools/test.ps1); not part of the default build.
 # With the Early Story session code: the story session scenario runs it over the transport simulator.
@@ -259,7 +290,8 @@ target_compile_options(dcp-net-tests PRIVATE -Wall -Wextra)
 # The game's side of online play (Matching2, libSceNet, Rudp entry points) against a development lobby; skipped unless
 # DCP_TEST_LOBBY names one. Not part of the default build.
 add_executable(dcp-online-hle-tests EXCLUDE_FROM_ALL tests/online_hle_tests.cpp src/runtime_matching2.cpp src/runtime_rudp.cpp
-    src/early_story_session.c src/boss_battle_online.c launcher/online_view.cpp src/appearance_net.cpp src/appearance_session.cpp)
+    src/early_story_session.c src/boss_battle_online.c src/guest_hook.c launcher/online_view.cpp src/appearance_net.cpp
+    src/appearance_session.cpp)
 target_include_directories(dcp-online-hle-tests PRIVATE launcher)
 target_link_libraries(dcp-online-hle-tests PRIVATE dcp_net)
 set_target_properties(dcp-online-hle-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -289,14 +321,18 @@ set_target_properties(dcp-character-highlight-tests PROPERTIES CXX_STANDARD 20 C
 target_include_directories(dcp-character-highlight-tests PRIVATE src launcher tests gpu/shim)
 target_compile_definitions(dcp-character-highlight-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(dcp-character-highlight-tests PRIVATE dcp_launcher_core dcp_keys)
-add_executable(dcp-skip-intro-tests EXCLUDE_FROM_ALL tests/skip_intro_tests.c src/skip_intro.c src/guest_hook.c)
+add_executable(dcp-skip-intro-tests EXCLUDE_FROM_ALL tests/skip_intro_tests.c src/skip_intro.c src/guest_hook.c src/startup_phase.c)
 target_include_directories(dcp-skip-intro-tests PRIVATE src)
+target_link_libraries(dcp-skip-intro-tests PRIVATE Threads::Threads)
 target_compile_definitions(dcp-skip-intro-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-skip-intro-tests PRIVATE -Wall -Wextra -Werror)
 add_executable(dcp-gallery-unlock-tests EXCLUDE_FROM_ALL tests/gallery_unlock_tests.c src/gallery_unlock.c src/guest_hook.c)
 target_include_directories(dcp-gallery-unlock-tests PRIVATE src)
 target_compile_definitions(dcp-gallery-unlock-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-gallery-unlock-tests PRIVATE -Wall -Wextra -Werror)
+add_executable(dcp-guest-hook-call-tests EXCLUDE_FROM_ALL tests/guest_hook_call_tests.c src/guest_hook.c)
+target_include_directories(dcp-guest-hook-call-tests PRIVATE src)
+target_compile_options(dcp-guest-hook-call-tests PRIVATE -Wall -Wextra -Werror)
 add_executable(dcp-endgame-unlocks-tests EXCLUDE_FROM_ALL tests/endgame_unlocks_tests.c src/endgame_unlocks.c src/guest_hook.c)
 target_include_directories(dcp-endgame-unlocks-tests PRIVATE src)
 target_compile_definitions(dcp-endgame-unlocks-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -396,10 +432,69 @@ target_include_directories(dcp-isa-tests PRIVATE src)
 target_compile_definitions(dcp-isa-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-isa-tests PRIVATE -Wall -Wextra -Werror)
 
+add_executable(dcp-videoout-tests EXCLUDE_FROM_ALL tests/runtime_videoout_tests.c src/runtime_videoout.c src/runtime_imports.c)
+target_include_directories(dcp-videoout-tests PRIVATE src)
+target_compile_options(dcp-videoout-tests PRIVATE -Wall -Wextra -Werror)
+
+add_executable(dcp-srt-program-tests EXCLUDE_FROM_ALL tests/srt_program_tests.cpp)
+target_include_directories(dcp-srt-program-tests PRIVATE gpu/shadps4)
+target_compile_features(dcp-srt-program-tests PRIVATE cxx_std_20)
+target_compile_options(dcp-srt-program-tests PRIVATE -Wall -Wextra -Werror)
+
+# The synthetic guest CPU self-tests on the native backend; the Android package runs the same routines through FEXCore.
+add_executable(dcp-guest-cpu-tests EXCLUDE_FROM_ALL tests/guest_cpu_tests.c src/guest_selftest.c src/guest_cpu_native.c)
+target_include_directories(dcp-guest-cpu-tests PRIVATE src)
+target_compile_options(dcp-guest-cpu-tests PRIVATE -Wall -Wextra -Werror)
+if (NOT WIN32)
+    target_link_libraries(dcp-guest-cpu-tests PRIVATE m pthread)
+endif()
+
+# The Android Vulkan smoke test's pattern, pixel-readback reference and swapchain decisions (header only).
+add_executable(dcp-vulkan-smoke-model-tests EXCLUDE_FROM_ALL tests/vulkan_smoke_model_tests.cpp)
+target_include_directories(dcp-vulkan-smoke-model-tests PRIVATE android/native)
+target_compile_options(dcp-vulkan-smoke-model-tests PRIVATE -Wall -Wextra -Werror)
+
+# Android game-surface ownership, cancellable guest waits and committed buffer arenas (header only).
+add_executable(dcp-android-host-model-tests EXCLUDE_FROM_ALL tests/android_host_model_tests.cpp)
+target_include_directories(dcp-android-host-model-tests PRIVATE android/native src gpu/shadps4 gpu/shim launcher)
+target_compile_options(dcp-android-host-model-tests PRIVATE -Wall -Wextra -Werror)
+set_target_properties(dcp-android-host-model-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+find_package(Threads REQUIRED)
+target_link_libraries(dcp-android-host-model-tests PRIVATE SDL3::Headers Threads::Threads)
+
+add_executable(dcp-android-pad-tests EXCLUDE_FROM_ALL tests/android_pad_tests.c src/dcp_pad_owner.c
+    src/dcp_touchscreen.c src/touch_absolute.c src/guest_hook.c src/network_access.c)
+target_include_directories(dcp-android-pad-tests PRIVATE src android/native)
+target_compile_options(dcp-android-pad-tests PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(dcp-android-pad-tests PRIVATE Threads::Threads $<$<NOT:$<BOOL:${WIN32}>>:m>)
+
+# AudioOut conversion and the ring the Android AAudio sink plays from (tools/test.ps1 and tools/build.sh --test).
+add_executable(dcp-audio-frames-tests EXCLUDE_FROM_ALL tests/audio_frames_tests.c)
+target_include_directories(dcp-audio-frames-tests PRIVATE src)
+target_compile_options(dcp-audio-frames-tests PRIVATE -Wall -Wextra -Werror)
+if (WIN32)
+    target_link_libraries(dcp-audio-frames-tests PRIVATE Threads::Threads)
+else()
+    target_link_libraries(dcp-audio-frames-tests PRIVATE Threads::Threads m)
+endif()
+
+# launcher/crypto.h on the platform backend: CNG on Windows, OpenSSL elsewhere (also the Android package's).
+if (WIN32)
+    add_executable(dcp-crypto-tests EXCLUDE_FROM_ALL tests/crypto_tests.cpp launcher/crypto_win.cpp launcher/crypto_hmac.cpp)
+    target_link_libraries(dcp-crypto-tests PRIVATE bcrypt)
+else()
+    add_executable(dcp-crypto-tests EXCLUDE_FROM_ALL tests/crypto_tests.cpp launcher/crypto_openssl.cpp launcher/crypto_hmac.cpp)
+    target_link_libraries(dcp-crypto-tests PRIVATE OpenSSL::Crypto)
+endif()
+target_include_directories(dcp-crypto-tests PRIVATE launcher)
+target_compile_options(dcp-crypto-tests PRIVATE -Wall -Wextra)
+set_target_properties(dcp-crypto-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
 # The pure parts of the crash report: module history, call site decoding, fault ownership and the startup phase
 # (tools/test.ps1); not part of the default build.
 add_executable(dcp-module-history-tests EXCLUDE_FROM_ALL tests/module_history_tests.c src/module_history.c src/call_site.c src/startup_phase.c)
 target_include_directories(dcp-module-history-tests PRIVATE src)
+target_link_libraries(dcp-module-history-tests PRIVATE Threads::Threads)
 target_compile_options(dcp-module-history-tests PRIVATE -Wall -Wextra -Werror)
 
 # Focused tests of the Kraken tentacle null mast fix: the faulting sequence in every supported build, the patch, the null
@@ -598,6 +693,25 @@ target_include_directories(dcp-sdl-compat-tests PRIVATE src)
 target_compile_definitions(dcp-sdl-compat-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-sdl-compat-tests PRIVATE -Wall -Wextra -Werror)
 
+# Focused tests of Nintendo Controls (DCP-AJXDPZ): the face buttons the game receives; not part of the default build.
+add_executable(dcp-pad-face-tests EXCLUDE_FROM_ALL tests/pad_face_tests.cpp)
+set_target_properties(dcp-pad-face-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-pad-face-tests PRIVATE src)
+target_link_libraries(dcp-pad-face-tests PRIVATE SDL3::Headers)
+target_compile_definitions(dcp-pad-face-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-pad-face-tests PRIVATE -Wall -Wextra -Werror)
+
+# The pad the game reads, from the real src/runtime_pad.c on fake SDL gamepads (DCP-AJXDPZ); not part of the default build.
+add_executable(dcp-pad-runtime-tests EXCLUDE_FROM_ALL tests/pad_runtime_tests.c src/dcp_pad_owner.c src/dcp_keyboard_player.c src/dcp_pad_assign.c)
+target_include_directories(dcp-pad-runtime-tests PRIVATE src)
+target_compile_options(dcp-pad-runtime-tests PRIVATE -Wall -Wextra -Werror)
+if (WIN32)
+    target_compile_definitions(dcp-pad-runtime-tests PRIVATE _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000007)
+    target_link_libraries(dcp-pad-runtime-tests PRIVATE SDL3::Headers Threads::Threads)
+else()
+    target_link_libraries(dcp-pad-runtime-tests PRIVATE SDL3::Headers Threads::Threads m)
+endif()
+
 # Focused tests of the game window's cursor visibility (tools/test.ps1); not part of the default build.
 add_executable(dcp-cursor-tests EXCLUDE_FROM_ALL tests/cursor_tests.cpp)
 set_target_properties(dcp-cursor-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
@@ -671,18 +785,20 @@ target_compile_definitions(dcp-gpu-compat-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_
 target_compile_options(dcp-gpu-compat-tests PRIVATE -Wall -Wextra -Werror)
 
 # Focused tests of the Vulkan compatibility profiles on synthetic devices (negotiation, extension equivalents,
-# fallback selection, synchronization2 conversion, render pass emulation, probe and launcher row); not part of the
-# default build.
-add_executable(dcp-vulkan-compat-tests EXCLUDE_FROM_ALL tests/vulkan_compat_tests.cpp)
+# fallback selection, synchronization2 conversion, render pass emulation, probe, BC1-BC7 fallback and launcher row);
+# not part of the default build.
+find_package(Vulkan REQUIRED)
+add_executable(dcp-vulkan-compat-tests EXCLUDE_FROM_ALL tests/vulkan_compat_tests.cpp
+    gpu/shadps4/video_core/texture_cache/bc_decoder.cpp)
 set_target_properties(dcp-vulkan-compat-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-vulkan-compat-tests PRIVATE gpu/shim gpu/shadps4 launcher src)
 target_compile_definitions(dcp-vulkan-compat-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-vulkan-compat-tests PRIVATE -Wall -Wextra -Werror -Wno-missing-designated-field-initializers)
+target_link_libraries(dcp-vulkan-compat-tests PRIVATE Vulkan::Headers)
 
 # Headless Vulkan execution of the compatibility fallbacks on this machine's GPU (no window; SKIPPED without a device);
 # compiles the renderer's compatibility runtime alone, not the renderer. Not part of the default build.
 find_package(fmt REQUIRED)
-find_package(Vulkan REQUIRED)
 set(DCP_COMPAT_SHADER_DIR ${CMAKE_BINARY_DIR}/vulkan_compat_shaders)
 set(DCP_COMPAT_SHADERS "")
 foreach(SHADER compat_fill.vert compat_fill.frag compat_patch.vert compat_patch.frag compat_store.comp)
@@ -722,6 +838,12 @@ add_executable(dcp-water-diag-tests EXCLUDE_FROM_ALL tests/water_diag_tests.cpp)
 set_target_properties(dcp-water-diag-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-water-diag-tests PRIVATE gpu/shim)
 target_compile_options(dcp-water-diag-tests PRIVATE -Wall -Wextra -Werror)
+
+# Focused tests of bounded pixel readback diagnostics, format conversion, row pitch and pre-rotation geometry.
+add_executable(dcp-pixel-diag-tests EXCLUDE_FROM_ALL tests/pixel_diag_tests.cpp)
+set_target_properties(dcp-pixel-diag-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-pixel-diag-tests PRIVATE gpu/shim)
+target_compile_options(dcp-pixel-diag-tests PRIVATE -Wall -Wextra -Werror)
 
 # Focused tests of the Frame rate setting's presentation pacing (tools/test.ps1); not part of the default build.
 add_executable(dcp-frame-pacing-tests EXCLUDE_FROM_ALL tests/frame_pacing_tests.cpp)
@@ -857,12 +979,25 @@ target_compile_options(dcp-title-layout-tests PRIVATE $<$<COMPILE_LANGUAGE:C>:-W
 add_executable(dcp-savedata-tests EXCLUDE_FROM_ALL tests/savedata_tests.c src/guest_hook.c src/startup_save_hook.c
     src/runtime_integrity.c)
 target_include_directories(dcp-savedata-tests PRIVATE src)
+target_link_libraries(dcp-savedata-tests PRIVATE dcp_startup_phase)
 target_compile_definitions(dcp-savedata-tests PRIVATE DCP_SAVEDATA_TEST_ROOT="${CMAKE_BINARY_DIR}/savedata-tests")
 target_compile_options(dcp-savedata-tests PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror -fno-omit-frame-pointer>)
 if (WIN32)
     target_link_libraries(dcp-savedata-tests PRIVATE -pthread)
 else()
     target_link_libraries(dcp-savedata-tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
+endif()
+
+# The guest file layer at archive offsets past 4 GiB (a sparse file) and with one descriptor shared by threads
+# (tools/test.ps1, tools/build.sh); not part of the default build.
+add_executable(dcp-runtime-file-io-tests EXCLUDE_FROM_ALL tests/runtime_file_io_tests.c src/runtime_file.c
+    $<$<BOOL:${WIN32}>:src/compat_win.c>)
+target_include_directories(dcp-runtime-file-io-tests PRIVATE src)
+target_compile_definitions(dcp-runtime-file-io-tests PRIVATE DCP_FILE_IO_TEST_ROOT="${CMAKE_BINARY_DIR}/runtime-file-io-tests")
+if (WIN32)
+    target_link_libraries(dcp-runtime-file-io-tests PRIVATE bcrypt -pthread)
+else()
+    target_link_libraries(dcp-runtime-file-io-tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 endif()
 
 # Focused test of the borrowed overlay data in the guest file layer (tools/test.ps1); not part of the default build.
@@ -878,7 +1013,7 @@ endif()
 
 if (NOT WIN32)
     # Focused tests of the memory and fiber layers (tools/build.sh --test); not part of the default build.
-    add_executable(dcp-runtime-tests EXCLUDE_FROM_ALL tests/runtime_tests.c src/runtime_memory.c src/runtime_fiber.c src/runtime_thread.c)
+    add_executable(dcp-runtime-tests EXCLUDE_FROM_ALL tests/runtime_tests.c src/runtime_memory.c src/runtime_memory_selftest.c src/guest_cpu_native.c src/runtime_fiber.c src/runtime_thread.c)
     target_include_directories(dcp-runtime-tests PRIVATE src)
     target_compile_options(dcp-runtime-tests PRIVATE -Wall -Wextra -Werror -fno-omit-frame-pointer)
     target_link_libraries(dcp-runtime-tests PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
@@ -890,7 +1025,7 @@ if (NOT WIN32)
 endif()
 
 # DCP-YYM3TL: the detached guest thread cancel/join lifecycle (tools/test.ps1); not part of the default build.
-add_executable(dcp-thread-lifecycle-tests EXCLUDE_FROM_ALL tests/thread_lifecycle_tests.c src/runtime_thread.c)
+add_executable(dcp-thread-lifecycle-tests EXCLUDE_FROM_ALL tests/thread_lifecycle_tests.c src/runtime_thread.c src/guest_cpu_native.c)
 if (WIN32)
     target_sources(dcp-thread-lifecycle-tests PRIVATE src/compat_win.c)
 endif()
@@ -899,4 +1034,21 @@ target_compile_options(dcp-thread-lifecycle-tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(dcp-thread-lifecycle-tests PRIVATE Threads::Threads)
 if (WIN32)
     target_link_libraries(dcp-thread-lifecycle-tests PRIVATE bcrypt)
+endif()
+
+# Portable equeue and Android boot runtime primitives (tools/test.ps1 and tools/build.sh --test).
+add_executable(dcp-equeue-boot-tests EXCLUDE_FROM_ALL
+    tests/equeue_boot_tests.c src/runtime_equeue.c src/runtime_thread.c src/runtime_kernel.c
+    src/runtime_mutex.c src/runtime_rwlock.c src/runtime_sema.c src/runtime_eventflag.c
+    src/runtime_time.c src/runtime_rtc.c src/runtime_content.c src/runtime_dcp.c
+    src/runtime_file.c src/runtime_imports.c src/runtime.c src/guest_cpu_native.c)
+if (WIN32)
+    target_sources(dcp-equeue-boot-tests PRIVATE src/compat_win.c)
+endif()
+target_include_directories(dcp-equeue-boot-tests PRIVATE src)
+target_link_libraries(dcp-equeue-boot-tests PRIVATE dcp_startup_phase)
+target_compile_options(dcp-equeue-boot-tests PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(dcp-equeue-boot-tests PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(dcp-equeue-boot-tests PRIVATE bcrypt)
 endif()

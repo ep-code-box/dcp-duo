@@ -34,7 +34,7 @@ target_link_libraries(dcp_imgui_sdl PUBLIC SDL3::SDL3)
 find_package(ZLIB REQUIRED)
 find_package(PNG REQUIRED)
 add_library(dcp_launcher_core STATIC atlas_signatures.cpp boot_image.cpp build_diagnostics.cpp build_scan.cpp build_scan_sites.cpp combat_records.cpp controller_prompts.cpp cpk_patch.cpp executable_identity.cpp file_browser.cpp fms_sheet.cpp game_files.cpp headless.cpp install_lock.cpp install_source.cpp
-    feature_sites.cpp game_install.cpp game_patches.cpp game_process.cpp game_profile.cpp game_translation.cpp header_art.cpp home_art.cpp home_community.cpp home_portraits.cpp home_stats.cpp incident_report.cpp leaderboard_model.cpp trophy_sync.cpp character_sync.cpp latin_font.cpp cyrillic_font.cpp hangul_font.cpp ${PROJECT_SOURCE_DIR}/src/latin_glyphs.c ${PROJECT_SOURCE_DIR}/src/cyrillic_glyphs.c ${PROJECT_SOURCE_DIR}/src/hangul_glyphs.c log_scrubber.cpp report_history.cpp online_client.cpp online_settings.cpp online_view.cpp voice_language_resources.cpp options.cpp page_icons.cpp paths.cpp pkg_extract.cpp resolution.c resolution_probe.c settings.cpp text_languages.cpp trophy_content.cpp
+    feature_sites.cpp game_install.cpp game_patches.cpp game_process.cpp game_profile.cpp game_translation.cpp header_art.cpp home_art.cpp home_community.cpp home_portraits.cpp home_stats.cpp device_reports.cpp incident_report.cpp leaderboard_model.cpp trophy_sync.cpp character_sync.cpp latin_font.cpp cyrillic_font.cpp hangul_font.cpp ${PROJECT_SOURCE_DIR}/src/latin_glyphs.c ${PROJECT_SOURCE_DIR}/src/cyrillic_glyphs.c ${PROJECT_SOURCE_DIR}/src/hangul_glyphs.c log_scrubber.cpp report_history.cpp online_client.cpp online_settings.cpp online_view.cpp voice_language_resources.cpp options.cpp page_icons.cpp paths.cpp pkg_extract.cpp resolution.c resolution_probe.c settings.cpp text_languages.cpp trophy_content.cpp
     save_edit.cpp save_backup.cpp save_data.cpp inventory_data.cpp modifier_values.cpp item_catalog.cpp inventory_model.cpp save_discovery.cpp save_import.cpp save_page_model.cpp save_sfo.cpp save_zip.cpp save_ps3.cpp save_ps3_layout.cpp crypto_hmac.cpp game_texture.cpp game_mbs.cpp
     sprite_render.cpp character_art.cpp editor_model.cpp appearance_custom.cpp appearance_runtime.cpp appearance_loader.cpp fighter_horns.cpp fighter_bare_head.cpp wizard_hood.cpp
     hp_override.cpp hp_override_runtime.cpp character_integrity.cpp
@@ -180,8 +180,8 @@ add_custom_command(OUTPUT ${DCP_SPIDER_PATCH_SOURCE}
     DEPENDS ${DCP_SPIDER_PATCH} ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
     COMMENT "Embedding prompts/arachnophobia-spider.dcpx")
 
-add_library(dcp_launcher STATIC home_page.cpp host.cpp incident_page.cpp launcher.cpp leaderboard_page.cpp integrity_badge.cpp my_reports.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
-    editor_page.cpp editor_inventory.cpp game_install_ui.cpp save_page.cpp
+add_library(dcp_launcher STATIC controller_assignment.cpp home_page.cpp host.cpp incident_page.cpp launcher.cpp leaderboard_page.cpp integrity_badge.cpp my_reports.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
+    editor_page.cpp editor_inventory.cpp game_install_ui.cpp mobile_dialog.cpp save_page.cpp
     updater/github_release.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_job.cpp updater/update_paths.cpp updater/update_platform.cpp
     updater/update_ui.cpp updater/update_zip.cpp updater/version.cpp
@@ -238,7 +238,7 @@ set_target_properties(trg_launcher_headless PROPERTIES CXX_STANDARD 17 CXX_STAND
 
 # Focused tests with synthetic data and temporary folders (tools\test.ps1); not part of the default build.
 add_executable(dcp-launcher-tests EXCLUDE_FROM_ALL ../tests/launcher_tests.cpp ${DCP_LOG_SOURCES}
-    ../gpu/shim/dcp_settings.cpp ../gpu/shim/dcp_png.cpp ${PROJECT_SOURCE_DIR}/src/exit_game_text.c leaderboard_page.cpp integrity_badge.cpp)
+    ../gpu/shim/dcp_settings.cpp ../gpu/shim/dcp_png.cpp ${PROJECT_SOURCE_DIR}/src/exit_game_text.c leaderboard_page.cpp integrity_badge.cpp controller_assignment.cpp)
 target_compile_definitions(dcp-launcher-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(dcp-launcher-tests PRIVATE dcp_launcher_core trg_launcher_headless PNG::PNG)
 target_include_directories(dcp-launcher-tests PRIVATE ${PROJECT_SOURCE_DIR}/gpu/shim)
@@ -393,8 +393,34 @@ target_compile_options(dcp-character-override-tests PRIVATE -Wall -Wextra)
 
 # Game installation tests: update layers, complete packages, interrupted recovery, version switching, update removal.
 add_executable(dcp-game-install-tests EXCLUDE_FROM_ALL ../tests/game_install_tests.cpp
-    game_install_ui.cpp updater/update_paths.cpp)
+    game_install_ui.cpp mobile_dialog.cpp updater/update_paths.cpp)
 target_link_libraries(dcp-game-install-tests PRIVATE dcp_launcher_core trg_launcher_headless)
 target_compile_definitions(dcp-game-install-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 set_target_properties(dcp-game-install-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-game-install-tests PRIVATE -Wall -Wextra)
+
+# The Android game installation (android/native/install_session.cpp) over the desktop installer: stages, metadata of
+# every build, invalid packages, descriptors and 64-bit sizes, cancellation and failures that keep the installed game.
+set(DCP_ANDROID_INSTALL_TEST_SOURCES ../tests/android_install_tests.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp updater/update_paths.cpp)
+if (NOT WIN32)
+    list(APPEND DCP_ANDROID_INSTALL_TEST_SOURCES ${PROJECT_SOURCE_DIR}/android/native/game_import.cpp
+        ${PROJECT_SOURCE_DIR}/src/boot_tables.c)
+endif()
+add_executable(dcp-android-install-tests EXCLUDE_FROM_ALL ${DCP_ANDROID_INSTALL_TEST_SOURCES})
+target_include_directories(dcp-android-install-tests PRIVATE ${PROJECT_SOURCE_DIR}/android/native)
+target_link_libraries(dcp-android-install-tests PRIVATE dcp_launcher_core)
+target_compile_definitions(dcp-android-install-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+set_target_properties(dcp-android-install-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(dcp-android-install-tests PRIVATE -Wall -Wextra)
+
+# Package unpacking (pkg_extract.cpp, pkg_xts.h) over a synthetic fake package: AES-XTS against the earlier algorithm,
+# byte-identical output in the pipelined and sequential forms, cancellation, failures, statistics and timings.
+add_executable(dcp-pkg-extract-tests EXCLUDE_FROM_ALL ../tests/pkg_extract_tests.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp)
+target_include_directories(dcp-pkg-extract-tests PRIVATE ${PROJECT_SOURCE_DIR}/android/native)
+target_link_libraries(dcp-pkg-extract-tests PRIVATE dcp_launcher_core)
+set_target_properties(dcp-pkg-extract-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_compile_options(dcp-pkg-extract-tests PRIVATE -Wall -Wextra)

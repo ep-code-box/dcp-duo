@@ -17,6 +17,24 @@
 #include <android/log.h>
 #include <sys/mman.h>
 #include "box64embed.h"
+#include "guest_cpu.h"
+#include "guest_hook.h"
+#include "character_highlight.h"
+
+/* box64_embed_call maps x[0..5] to SysV registers, x[6..7] and later arguments to the guest stack. */
+uint64_t guest_call_xmm(uintptr_t entry, const uint64_t *args, unsigned count,
+                        const uint64_t *xmm, unsigned xmm_count) {
+    if (!entry || count > GUEST_CALL_MAX_ARGS || xmm_count > GUEST_CALL_MAX_XMM) return 0;
+    uint64_t x[GUEST_CALL_MAX_ARGS] = {0}, q[GUEST_CALL_MAX_XMM][2] = {{0}}, out[6];
+    if (count) memcpy(x, args, count * sizeof(*args));
+    for (unsigned i = 0; i < xmm_count; ++i) q[i][0] = xmm[i];
+    box64_embed_call(box64_embed_current(), entry, x, xmm_count ? q : NULL, x + 8,
+                     count > 8 ? (int)count - 8 : 0, out);
+    return out[0];
+}
+uint64_t guest_call(uintptr_t entry, const uint64_t *args, unsigned count) {
+    return guest_call_xmm(entry, args, count, NULL, 0);
+}
 
 void dcp_guest_call_trampoline(void);
 void dcp_guest_call_c(uintptr_t target, const uint64_t *x, const void *q, const uint64_t *stack, uint64_t *out);
@@ -45,6 +63,9 @@ void dcp_android_guest_init(void) {
     setenv("BOX64_DYNAREC_CALLRET", "0", 0);
     setenv("BOX64_AVX", "1", 0);
     box64_embed_init();
+    guest_hooks_set_guest_call(guest_call);
+    guest_hooks_set_guest_call_xmm(guest_call_xmm);
+    character_highlight_set_game_call(guest_hook_call);
 }
 void dcp_android_guest_code(void *address, size_t size) { box64_embed_add_guest_code((uintptr_t)address, size); }
 uintptr_t dcp_android_host_callable(uintptr_t fn, const char *name) {

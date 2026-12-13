@@ -189,7 +189,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title, GraphicsApi api
         SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
         SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
     }
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, true);
 #endif
     SDL_SetBooleanProperty(props, api == GraphicsApi::Vulkan ? SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN
@@ -216,7 +216,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title, GraphicsApi api
         window_info.render_surface = SDL_GetPointerProperty(wp, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
     } else
 #endif
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     if (driver && !std::strcmp(driver, "android")) {
         window_info.type = WindowSystemType::Android;
         window_info.render_surface = SDL_GetPointerProperty(wp, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
@@ -316,7 +316,7 @@ void WindowSDL::LogGamescopeWindow() {
 // swapchain follows the size events.
 void WindowSDL::ApplyDisplayMode(int mode) {
     display_mode = mode;
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     // Android: always the whole screen, status and navigation bars hidden (SDL makes the activity immersive).
     const bool borderless = true;
 #else
@@ -835,7 +835,7 @@ bool WindowSDL::PollEvents() {
     return is_open;
 }
 
-#ifdef __ANDROID__
+#ifdef DCP_DUO
 void* WindowSDL::CurrentNativeWindow() const {
     return SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
 }

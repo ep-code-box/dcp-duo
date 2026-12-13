@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "dcp_overlay.h"
+#include "dcp_touch_pointer.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -29,12 +30,15 @@
 #include "dcp_settings.h"
 #include "dcp_overlay_box.h"
 #include "dcp_ping.h"
+#include "dcp_present.h"
 #include "dcp_trophy_overlay.h"
 #include "runtime_cheats.h"
 #include "runtime_online_overlay.h"
 #include "imgui.h"
 #include "imgui_internal.h" // RegisterUserTexture (save pictures)
+#ifndef __ANDROID__
 #include "imgui_impl_opengl3.h"
+#endif
 #ifdef _WIN32
 #include "dcp_renderer.h"
 #include "imgui_impl_gles3.h"
@@ -68,7 +72,7 @@ asm(".section .rodata\n"
 extern "C" const unsigned char dcp_font_ttf[];
 extern "C" const unsigned char dcp_font_ttf_end[];
 
-#ifdef __ANDROID__
+#ifdef DCP_DUO
 extern "C" void dcp_adpf_frame(void);
 #endif
 
@@ -85,7 +89,7 @@ constexpr SDL_Keymod kBossBattleQuitModifiers = SDL_KMOD_ALT | SDL_KMOD_CTRL | S
 // menu received is released. Only one of them is ever open.
 std::atomic<bool> cheat_open{false};
 std::atomic<bool> options_open{false};
-#ifdef __ANDROID__
+#ifdef DCP_DUO
 std::atomic<DashMenu> dash_menu{DashMenu::None};
 #endif
 dcp::menu::CloseGate menu_close;
@@ -114,6 +118,10 @@ std::vector<DcpPng::Image> choice_pictures;
 std::vector<ImTextureData*> choice_textures, choice_retired;
 std::atomic<bool> choice_retiring{false};
 float base_scale = 1.0f;
+// The screen's safe area (cutout and rounded corners), in pixels of a view of safe_view's size.
+std::mutex safe_mutex;
+DcpOverlayBox::Insets safe_insets{};
+ImVec2 safe_view{};
 
 // Rate of the game's rendered frames for the FPS counter; the present interval drives the overlay itself.
 std::chrono::steady_clock::time_point last_present{}, last_game_frame{};
@@ -195,10 +203,18 @@ struct OverlayPanel {
 // `after`: a panel already in this corner; the new one goes next to it.
 OverlayPanel PlaceOverlayPanel(const char* text, int corner, const OverlayPanel* after = nullptr) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float size = ImGui::GetFontSize() * DcpSettings::Get().overlay_scale / 100.0f;
+    const float size =
+        ImGui::GetFontSize() * DcpSettings::Get().overlay_scale / 100.0f * DcpOverlayBox::kSizing.panel_scale;
     const ImVec2 text_size = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
-    const DcpOverlayBox::Rect work{viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkPos.x + viewport->WorkSize.x,
-                                   viewport->WorkPos.y + viewport->WorkSize.y};
+    DcpOverlayBox::Insets insets;
+    {
+        std::scoped_lock lock{safe_mutex};
+        insets = DcpOverlayBox::ScaleInsets(safe_insets, safe_view.x, safe_view.y, viewport->Size.x, viewport->Size.y);
+    }
+    const DcpOverlayBox::Rect work = DcpOverlayBox::Inset(
+        {viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkPos.x + viewport->WorkSize.x,
+         viewport->WorkPos.y + viewport->WorkSize.y},
+        insets, size * DcpOverlayBox::kSizing.corner_margin);
     if (after) {
         return {DcpOverlayBox::StackAfter(after->box, corner, text_size.x, text_size.y, size, work), size};
     }
@@ -589,8 +605,10 @@ void TextEntryBox() {
     ImGui::Text("%s_", text_entry_text.c_str());
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Separator();
+#ifndef __ANDROID__ // Android types through the system keyboard's own dialog
     ImGui::TextDisabled("%s", dcp::Tr("Keyboard: type, Backspace to erase, Enter = OK, Esc = cancel"));
-    ImGui::TextDisabled("%s", dcp::Tr("Controller: Cross (A) = OK, Circle (B) = cancel"));
+#endif
+    ImGui::TextDisabled("%s", DcpOptions::ConfirmCancelHint("Controller: %s = OK, %s = cancel", DcpOptionsUi::PromptFamily()).c_str());
     ImGui::End();
 }
 
@@ -643,7 +661,12 @@ void ChoiceBox() {
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("%s", dcp::Tr("Up/Down or D-pad: choose   Enter or Cross (A): OK   Esc or Circle (B): cancel"));
+#ifdef __ANDROID__
+    ImGui::TextDisabled("%s", DcpOptions::ConfirmCancelHint("D-pad: choose   %s: OK   %s: cancel", DcpOptionsUi::PromptFamily()).c_str());
+#else
+    ImGui::TextDisabled("%s", DcpOptions::ConfirmCancelHint("Up/Down or D-pad: choose   Enter or %s: OK   Esc or %s: cancel",
+                                                            DcpOptionsUi::PromptFamily()).c_str());
+#endif
     ImGui::End();
 }
 
@@ -816,7 +839,7 @@ void CreateImGuiContext() {
     font_config.FontDataOwnedByAtlas = false;
     io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(dcp_font_ttf),
                                    int(dcp_font_ttf_end - dcp_font_ttf), 18.0f, &font_config);
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     // dcp: Hangul for the Korean menus, from the system's Noto Sans CJK (a collection: JP, KR, SC, TC, HK; 1 is KR).
     if (dcp::localization::KoreanSelected()) {
         ImFontConfig korean_config;
@@ -885,6 +908,7 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     initialized = true;
 }
 
+#ifndef __ANDROID__
 void InitOpenGL() {
     std::scoped_lock lock{imgui_mutex};
     if (initialized) {
@@ -905,6 +929,7 @@ void InitOpenGL() {
     }
     initialized = true;
 }
+#endif
 
 // imgui_mutex held. The backend frees a texture some frames after its last use.
 void RetireChoiceTextures() {
@@ -1033,6 +1058,30 @@ void SetChoiceInput(uint32_t (*buttons)()) {
     choice_input = buttons;
 }
 
+#ifdef __ANDROID__
+namespace {
+
+// One finger is the menus' pointer (dcp_touch_pointer.h). imgui_mutex held.
+DcpTouchPointer::Finger menu_finger;
+
+bool HandleMenuFinger(ImGuiIO& io, const SDL_Event& event) {
+    const SDL_TouchFingerEvent& f = event.tfinger;
+    const int64_t id = static_cast<int64_t>(f.fingerID);
+    using DcpTouchPointer::Phase;
+    const Phase phase = event.type == SDL_EVENT_FINGER_DOWN     ? Phase::kDown
+                        : event.type == SDL_EVENT_FINGER_MOTION ? Phase::kMotion
+                        : event.type == SDL_EVENT_FINGER_UP     ? Phase::kUp
+                                                                : Phase::kCanceled;
+    if (phase == Phase::kDown ? !MenuOpen() || menu_finger.down : !DcpTouchPointer::Owns(menu_finger, id)) {
+        return MenuOpen();
+    }
+    DcpTouchPointer::Handle(menu_finger, io, phase, id, f.x, f.y);
+    return true;
+}
+
+} // namespace
+#endif
+
 bool HandleEvent(const SDL_Event& event) {
     if (DcpCommsWheel::HandleEvent(event)) {
         return true;
@@ -1144,6 +1193,13 @@ bool HandleEvent(const SDL_Event& event) {
         }
         io.AddMouseWheelEvent(event.wheel.x, event.wheel.y);
         return true;
+#ifdef __ANDROID__
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+        return HandleMenuFinger(io, event);
+#endif
     default:
         return false;
     }
@@ -1165,7 +1221,7 @@ void ShowNotice(const std::string& text) {
     SetNotice(text);
 }
 
-#ifdef __ANDROID__
+#ifdef DCP_DUO
 void RequestDashMenu(DashMenu action) {
     dash_menu.store(action);
 }
@@ -1199,7 +1255,7 @@ static void ApplyDashMenu(ImGuiIO& io) {
 #endif
 
 bool Visible() {
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     if (initialized && dash_menu.load() != DashMenu::None) return true;
 #endif
     const auto& s = DcpSettings::Get();
@@ -1210,6 +1266,12 @@ bool Visible() {
 
 void SetDisplayScale(float scale) {
     display_scale = scale > 0.0f ? scale : 1.0f;
+}
+
+void SetSafeArea(float left, float top, float right, float bottom, float view_width, float view_height) {
+    std::scoped_lock lock{safe_mutex};
+    safe_insets = {std::max(left, 0.0f), std::max(top, 0.0f), std::max(right, 0.0f), std::max(bottom, 0.0f)};
+    safe_view = ImVec2(view_width, view_height);
 }
 
 bool CapturesInput() {
@@ -1253,7 +1315,7 @@ extern "C" uint64_t ai_cooking_hook_ns_take(uint64_t* calls);
 
 void LogPresent() {
     presented_frames.fetch_add(1, std::memory_order_relaxed);
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     dcp_adpf_frame();
 #endif
     const auto now = std::chrono::steady_clock::now();
@@ -1262,6 +1324,7 @@ void LogPresent() {
     if (ms > 0.0f && ms < 1000.0f) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
     }
+#ifdef DCP_DUO
     // Every 5 s, the same line as the earlier Android build, to compare frame pacing between builds.
     static auto perf_start = now;
     static u32 perf_frames = 0;
@@ -1284,6 +1347,7 @@ void LogPresent() {
         perf_frames = 0;
         perf_worst = 0.0f;
     }
+#endif
 }
 
 namespace {
@@ -1312,7 +1376,7 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     io.DisplaySize = ImVec2(float(width), float(height));
     io.DeltaTime = ms > 0.0f && ms < 1000.0f ? ms / 1000.0f : 1.0f / 60.0f;
     // UI scale follows the display height (1080p = 1).
-    const float scale = std::max(float(height) / 1080.0f, 0.75f);
+    const float scale = std::max(float(height) / 1080.0f, 0.75f) * DcpOverlayBox::kSizing.ui_scale;
     if (std::abs(scale - base_scale) > 0.01f) {
         ImGuiStyle& style = ImGui::GetStyle();
         style.ScaleAllSizes(scale / base_scale);
@@ -1324,10 +1388,13 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     DcpCommsWheel::PrepareTextures();
     DcpTrophyOverlay::PrepareTextures();
     new_frame();
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     ApplyDashMenu(io);
 #endif
     ImGui::NewFrame();
+#ifdef __ANDROID__
+    DcpTouchPointer::Frame(menu_finger, ImGui::GetIO());
+#endif
     if (loading) {
         LoadingScreen();
     }
@@ -1364,12 +1431,36 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
 
 } // namespace
 
-void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
+// imgui_mutex held, after ImGui::Render: turns the display-oriented draw data into the pre-rotated image's space.
+static void OrientDrawData(ImDrawData* data, vk::Extent2D extent, vk::Extent2D display, u32 pre_transform) {
+    if (pre_transform == DcpPresent::kTransformIdentity || !DcpPresent::IsPlainRotation(pre_transform)) {
+        return;
+    }
+    const DcpPresent::Size size{display.width, display.height};
+    const auto orient = [&](float x, float y) { return DcpPresent::OrientPoint({x, y}, size, pre_transform); };
+    for (ImDrawList* list : data->CmdLists) {
+        for (ImDrawVert& vertex : list->VtxBuffer) {
+            const DcpPresent::PointF p = orient(vertex.pos.x, vertex.pos.y);
+            vertex.pos = ImVec2(p.x, p.y);
+        }
+        for (ImDrawCmd& cmd : list->CmdBuffer) {
+            const DcpPresent::PointF a = orient(cmd.ClipRect.x, cmd.ClipRect.y);
+            const DcpPresent::PointF b = orient(cmd.ClipRect.z, cmd.ClipRect.w);
+            cmd.ClipRect = ImVec4(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+        }
+    }
+    data->DisplayPos = ImVec2(0.0f, 0.0f);
+    data->DisplaySize = ImVec2(float(extent.width), float(extent.height));
+}
+
+void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent, vk::Extent2D display,
+            u32 pre_transform) {
     if (!BeginPresent()) {
         return;
     }
     std::scoped_lock lock{imgui_mutex};
-    BuildFrame(extent.width, extent.height, ImGui_ImplVulkan_NewFrame);
+    BuildFrame(display.width, display.height, ImGui_ImplVulkan_NewFrame);
+    OrientDrawData(ImGui::GetDrawData(), extent, display, pre_transform);
 
     const vk::RenderingAttachmentInfo attachment{
         .imageView = view,
@@ -1391,6 +1482,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     cmdbuf.endRendering();
 }
 
+#ifndef __ANDROID__
 void RenderOpenGL(u32 width, u32 height) {
     if (!BeginPresent()) {
         return;
@@ -1406,5 +1498,6 @@ void RenderOpenGL(u32 width, u32 height) {
     BuildFrame(width, height, ImGui_ImplOpenGL3_NewFrame);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
+#endif
 
 } // namespace DcpOverlay

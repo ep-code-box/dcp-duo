@@ -1,6 +1,7 @@
 /* Linux pthread-backed opaque PS4 mutex handles. No guest threads yet. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_wait.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,7 +81,10 @@ static int32_t ensure_mutex(GuestMutex **mutex) {
 static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
-    e = orbis_error(pthread_mutex_lock(&(*mutex)->native));
+    runtime_thread_wait_begin("mutex", (uint64_t)(uintptr_t)*mutex, __builtin_return_address(0));
+    e = dcp_mutex_lock(&(*mutex)->native, DCP_CANCELLED);
+    runtime_thread_wait_end();
+    e = orbis_error(e == ECANCELED ? EINVAL : e);
     if (!e) ++locks;
     return e;
 }
@@ -185,24 +189,67 @@ static ABI int32_t cond_destroy(GuestCond **cond) {
     }
     return 0;
 }
+#ifdef __ANDROID__
+/* A raw condition variable cannot be waited in slices without losing signals, so a stop broadcasts it instead. */
+#define WAITING_CONDS 256
+static pthread_cond_t *waiting[WAITING_CONDS];
+static pthread_mutex_t waiting_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t **enter_wait(pthread_cond_t *cond) {
+    pthread_cond_t **slot = NULL;
+    pthread_mutex_lock(&waiting_lock);
+    for (size_t i = 0; i < WAITING_CONDS && !slot; ++i)
+        if (!waiting[i]) { slot = &waiting[i]; *slot = cond; }
+    pthread_mutex_unlock(&waiting_lock);
+    return slot;
+}
+static void leave_wait(pthread_cond_t **slot) {
+    if (!slot) return;
+    pthread_mutex_lock(&waiting_lock);
+    *slot = NULL;
+    pthread_mutex_unlock(&waiting_lock);
+}
+void runtime_mutex_cancel_all(void) {
+    pthread_mutex_lock(&waiting_lock);
+    for (size_t i = 0; i < WAITING_CONDS; ++i)
+        if (waiting[i]) pthread_cond_broadcast(waiting[i]);
+    pthread_mutex_unlock(&waiting_lock);
+}
+#endif
+static int host_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *end) {
+#ifdef __ANDROID__
+    if (runtime_is_cancelled()) return 0;
+    pthread_cond_t **slot = enter_wait(cond);
+#endif
+    const int e = end ? pthread_cond_timedwait(cond, mutex, end) : pthread_cond_wait(cond, mutex);
+#ifdef __ANDROID__
+    leave_wait(slot);
+#endif
+    return e;
+}
 static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3) return orbis_error(EINVAL);
     ++waits;
-    return orbis_error(pthread_cond_wait(&(*cond)->native, &(*mutex)->native));
+    runtime_thread_wait_begin("condition", (uint64_t)(uintptr_t)*cond, __builtin_return_address(0));
+    const int host = host_cond_wait(&(*cond)->native, &(*mutex)->native, NULL);
+    runtime_thread_wait_end();
+    return orbis_error(host);
 }
 static int32_t cond_wait_until(GuestCond **cond, GuestMutex **mutex, const struct timespec *end) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
     if (!mutex || (uintptr_t)*mutex < 3 || !end) return orbis_error(EINVAL);
     ++waits;
-    return timed_error(pthread_cond_timedwait(&(*cond)->native, &(*mutex)->native, end));
+    return timed_error(host_cond_wait(&(*cond)->native, &(*mutex)->native, end));
 }
 static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t usec) {
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
-    return cond_wait_until(cond, mutex, &end);
+    runtime_thread_wait_begin("timed condition", cond ? (uint64_t)(uintptr_t)*cond : 0, __builtin_return_address(0));
+    const int32_t result = cond_wait_until(cond, mutex, &end);
+    runtime_thread_wait_end();
+    return result;
 }
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);

@@ -4,6 +4,19 @@ $ErrorActionPreference = 'Stop'
 
 $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
+# ANDROID_HOME, ANDROID_SDK_ROOT, then the Android Studio default; $null when none holds an SDK.
+function Get-AndroidSdk {
+    $markers = @('cmdline-tools', 'platform-tools', 'platforms', 'ndk', 'build-tools')
+    $defaults = @()
+    if ($env:LOCALAPPDATA) { $defaults += Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+    if ($env:HOME) { $defaults += Join-Path (Join-Path $env:HOME 'Android') 'Sdk' }
+    foreach ($candidate in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT) + $defaults) {
+        if (-not $candidate -or -not (Test-Path -LiteralPath $candidate)) { continue }
+        if (@($markers | Where-Object { Test-Path -LiteralPath (Join-Path $candidate $_) }).Count) { return $candidate }
+    }
+    return $null
+}
+
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
 function Write-Ok([string]$Text)   { Write-Host "  [ok]   $Text" -ForegroundColor Green }
 function Write-Warn([string]$Text) { Write-Host "  [warn] $Text" -ForegroundColor Yellow }
@@ -185,6 +198,55 @@ function Test-Sha256([string]$Path, [string]$Expected) {
     return (Get-FileSha256 $Path) -ieq $Expected
 }
 
+# What differs between a staged folder and the ZIP made from it: every staged file must be an entry under $Name/ with the
+# same bytes, and nothing else. Empty only when both hold files and all match.
+function Compare-ReleaseStageWithZip([string]$Stage, [string]$ZipPath, [string]$Name) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    if (-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)) { return @("missing ZIP: $ZipPath") }
+    if (-not (Test-Path -LiteralPath $Stage -PathType Container)) { return @("missing stage: $Stage") }
+    $base = [IO.Path]::GetFullPath($Stage).TrimEnd('\', '/')
+    $staged = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
+    foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File -Force) {
+        $staged[$file.FullName.Substring($base.Length + 1).Replace('\', '/')] = $file.FullName
+    }
+    if ($staged.Count -eq 0) { return @("the stage holds no files: $Stage") }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($entry in $archive.Entries) {
+            $full = $entry.FullName
+            if ($full -match '^[\\/]|\.\.|:|\\') { $problems.Add("unsafe ZIP entry: $full"); continue }
+            if (-not $full.StartsWith("$Name/", [StringComparison]::Ordinal)) { $problems.Add("ZIP entry outside $Name/: $full"); continue }
+            $relative = $full.Substring($Name.Length + 1)
+            if (-not $seen.Add($relative)) { $problems.Add("duplicate ZIP entry: $relative"); continue }
+            if (-not $staged.ContainsKey($relative)) { $problems.Add("not in the stage: $relative"); continue }
+            if ($entry.Length -ne (Get-Item -LiteralPath $staged[$relative]).Length) { $problems.Add("size differs: $relative"); continue }
+            $stream = $entry.Open()
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { $hash = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+            finally { $stream.Dispose(); $sha.Dispose() }
+            if ($hash -ne (Get-FileSha256 $staged[$relative])) { $problems.Add("content differs: $relative") }
+        }
+    } finally { $archive.Dispose() }
+    foreach ($relative in $staged.Keys) {
+        if (-not $seen.Contains($relative)) { $problems.Add("missing from the ZIP: $relative") }
+    }
+    return $problems.ToArray()
+}
+
+# The version a built binary tells the lobby (src/net/online_version.cpp, kPortVersionMarker) against $Version.
+# Returns $null when it is exactly $Version, or an error description.
+function Test-PortVersionMarker([byte[]]$Bytes, [string]$Version, [string]$Name) {
+    $text = [Text.Encoding]::GetEncoding(28591).GetString($Bytes)
+    $found = @([regex]::Matches($text, 'DCP_PORT_VERSION=([0-9A-Za-z.+-]+)\x00') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+    if ($found.Count -eq 0) { return "$Name carries no port version marker (built from older sources?)" }
+    if ($found.Count -ne 1 -or $found[0] -ne $Version) {
+        return "$Name tells the lobby version $($found -join ', '), CMakeLists.txt says $Version (a stale build was packaged)"
+    }
+    return $null
+}
+
 function Read-AnglePin([string]$Descriptor = (Join-Path $script:RepoRoot 'gpu\angle-runtime.txt')) {
     $pin = @{ Files = @(); Needs = @() }
     foreach ($line in Get-Content -LiteralPath $Descriptor) {
@@ -210,24 +272,28 @@ function Test-AngleRuntimeCurrent($Pin, [string]$Runtime) {
     return $true
 }
 
-function Get-AngleArchive($Pin, [string]$Dir) {
-    $archive = Join-Path $Dir $Pin.package
-    if (Test-Sha256 $archive $Pin.sha256) { return $archive }
-    if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
-    Write-Step "Fetching ANGLE $($Pin.version)"
-    $part = "$archive.part"
+# A file matching its pinned SHA-256 is the whole answer; anything else is replaced only by a download that matches.
+function Get-PinnedDownload([string]$Url, [string]$Sha256, [string]$Path, [string]$Label) {
+    if (Test-Sha256 $Path $Sha256) { return $Path }
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    Write-Step "Fetching $Label"
+    $part = "$Path.part"
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     $client = New-Object System.Net.WebClient
-    try { $client.DownloadFile($Pin.url, $part) }
-    catch { throw "ANGLE could not be downloaded from $($Pin.url): $($_.Exception.Message)" }
+    try { $client.DownloadFile($Url, $part) }
+    catch { throw "$Label could not be downloaded from ${Url}: $($_.Exception.Message)" }
     finally { $client.Dispose() }
-    if (-not (Test-Sha256 $part $Pin.sha256)) {
+    if (-not (Test-Sha256 $part $Sha256)) {
         $actual = Get-FileSha256 $part
         Remove-Item -LiteralPath $part -Force
-        throw "$($Pin.package) does not match its pinned SHA-256: expected $($Pin.sha256), got $actual"
+        throw "$(Split-Path $Path -Leaf) does not match its pinned SHA-256: expected $Sha256, got $actual"
     }
-    Move-Item -LiteralPath $part $archive
-    return $archive
+    Move-Item -LiteralPath $part $Path
+    return $Path
+}
+
+function Get-AngleArchive($Pin, [string]$Dir) {
+    return Get-PinnedDownload $Pin.url $Pin.sha256 (Join-Path $Dir $Pin.package) "ANGLE $($Pin.version)"
 }
 
 function Expand-AngleArchive($Pin, [string]$Archive, [string]$Dir, [string]$Runtime, [string]$CMake) {
@@ -340,13 +406,13 @@ function Get-PatchFingerprint($files) {
     }
 }
 
-# Fetches the pinned sources in gpu\deps.txt that are missing, at another commit or with a different patch set, then
+# Fetches the pinned sources in a deps.txt (default gpu\deps.txt; paths are relative to gpu\) that are missing, at another commit or with a different patch set, then
 # applies gpu\patches. The stamp holds the commit and, when the dependency is patched, its patch fingerprint.
-function Sync-GpuDependencies {
+function Sync-GpuDependencies([string]$Descriptor = (Join-Path $script:RepoRoot 'gpu\deps.txt')) {
     $git = Get-Command git -ErrorAction SilentlyContinue
     if (-not $git) { Stop-Tool 'git is needed to fetch the video core dependencies (gpu\deps.txt).' }
     $gpu = Join-Path $script:RepoRoot 'gpu'
-    foreach ($line in Get-Content -LiteralPath (Join-Path $gpu 'deps.txt')) {
+    foreach ($line in Get-Content -LiteralPath $Descriptor) {
         if ($line -match '^\s*(#|$)') { continue }
         $path, $url, $commit = -split $line
         $dir = Join-Path $gpu $path

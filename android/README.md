@@ -4,6 +4,14 @@ The PC port runs the PS4 game's x86-64 code directly on the host CPU. On Android
 Box64 (v0.4.5-2 + `box64-embed.patch`); everything else (PS4 system libraries, shadPS4 Vulkan renderer, SDL3) is the
 same source compiled for arm64.
 
+## Building after the v2 merge
+
+The Duo scripts select `DCP_DUO=ON` for SDL, Box64 and the second display. The upstream Gradle build
+uses the default Android native target and its own frontend. Build them in separate directories.
+Set `DEPS` to the absolute dcp-android-deps path when working in a linked checkout. Keep the driver
+and generated dashboard inputs under build-android locally. Run tools/check-upstream.sh to preview
+incoming conflicts before merging. The preview includes uncommitted source files.
+
 ## How guest and host meet
 
 - **Guest → host**: imports resolve to Box64 bridges (`dcp_android_host_callable`), which the dynarec calls directly.
@@ -20,7 +28,7 @@ same source compiled for arm64.
 - **Signals**: the port's handler runs first (GPU page tracking, speculative reads, host → guest calls) and passes
   everything else to Box64's handler (its write-protected code pages, guest faults).
 - **SRT walkers**: shadPS4 generates x86-64 code for them with Xbyak; on arm64 they are bytecode
-  (`srt_walker_arm64.*`).
+  (`srt_program.h`).
 - Not covered by the generic argument mapping: functions returning structures larger than 16 bytes, structures over
   16 bytes passed by value, more than eight floating-point arguments.
 

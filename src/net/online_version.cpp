@@ -7,7 +7,7 @@
 #endif
 
 namespace dcp::net {
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__ANDROID__)
 namespace {
 
 std::string FirstLine(const char* path) {
@@ -21,10 +21,23 @@ std::string FirstLine(const char* path) {
 } // namespace
 #endif
 
+namespace {
+
+// Packaging reads this text from the executable (tools/_common.ps1, tools/package-linux.sh): the version the lobby is told
+// comes from it, so the check sees exactly what hello_body sends.
+constexpr char kPortVersionPrefix[] = "DCP_PORT_VERSION=";
+constexpr char kPortVersionMarker[] = "DCP_PORT_VERSION=" DCP_PORT_VERSION;
+
+} // namespace
+
 bool online_compatible(int remote_protocol) { return remote_protocol == kOnlineProtocolVersion; }
 
 const std::string& port_version() {
-    static const std::string version = DCP_PORT_VERSION;
+    static const std::string version = [] {
+        // Read through a volatile pointer so the compiler cannot fold the text into code and drop the marker.
+        const char* volatile marker = kPortVersionMarker;
+        return std::string(marker + sizeof(kPortVersionPrefix) - 1);
+    }();
     return version;
 }
 
@@ -37,6 +50,8 @@ std::string platform_name(bool windows, const std::string& dmi_vendor, const std
 const std::string& host_platform() {
 #ifdef _WIN32
     static const std::string platform = platform_name(true, "", "");
+#elif defined(__ANDROID__)
+    static const std::string platform = "Android"; // one of the lobby's platform categories
 #else
     static const std::string platform =
         platform_name(false, FirstLine("/sys/class/dmi/id/sys_vendor"), FirstLine("/sys/class/dmi/id/product_name"));

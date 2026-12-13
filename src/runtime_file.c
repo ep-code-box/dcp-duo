@@ -51,7 +51,8 @@ typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Li
 /* A game file the guest reads with byte ranges replaced and possibly past its end; the host file is never written. */
 typedef struct { uint64_t offset, size; const unsigned char *data; } OverlayPatch;
 typedef struct { char guest[512]; uint64_t length; OverlayPatch *patches; size_t count; } Overlay;
-typedef struct { int used, host; Listing *dir; size_t position; char path[512]; const Overlay *overlay; } File;
+/* save: open for writing inside a read-write save mount. */
+typedef struct { int used, host, save; Listing *dir; size_t position; char path[512]; const Overlay *overlay; } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 #define MAX_OVERLAYS 4
 static File files[MAX_FILES];
@@ -61,6 +62,15 @@ static size_t overlay_count;
 static size_t mount_count, opens, reads, writes, missing;
 static uint64_t bytes_read;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static int save_writes;
+int runtime_file_save_writes(void) { return __atomic_load_n(&save_writes,__ATOMIC_ACQUIRE); }
+void runtime_file_sync_saves(void) {
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<MAX_FILES;++i)
+        if (files[i].used && files[i].save && files[i].host>=0 && fsync(files[i].host))
+            printf("Runtime: save file %s could not be synced (errno=%d)\n",files[i].path,errno);
+    pthread_mutex_unlock(&lock);
+}
 
 int runtime_file_mount(const char *guest,const char *host) {
     pthread_mutex_lock(&lock);
@@ -305,6 +315,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
     if ((flags & (3|0x8|0x200|0x400|0x800)) && runtime_savedata_protects(path)) return -EACCES;
+    const int save=(flags & (3|0x8|0x200|0x400)) && !(flags & 0x20000) && runtime_savedata_before_change(path);
 #ifdef _WIN32
     /* Windows cannot open a directory as a CRT descriptor: directories are listings only. */
     (void)mode;
@@ -332,23 +343,38 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     if (host<0) {
         e=errno;
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
+#ifdef __ANDROID__
+        else {
+            static unsigned fail_logged = 0;
+            if (fail_logged < 32) { ++fail_logged; printf("Runtime: open(%s, flags=%#x) failed (errno=%d)\n",guest,flags,e); }
+        }
+#endif
         return -e;
     }
     struct stat s;
     Listing *dir=NULL;
     if (!fstat(host,&s) && S_ISDIR(s.st_mode)) dir=list_directory(path);
 #endif
-    /* DCP_FILE_TRACE=1: every file the game opens. */
+    /* DCP_FILE_TRACE=1: every file the game opens; Android logs the first 32 opens bounded. */
     static int file_trace=-1;
     if (file_trace<0) { const char *t=getenv("DCP_FILE_TRACE"); file_trace=t && t[0]=='1'; }
+#ifdef __ANDROID__
+    static unsigned android_open_logged = 0;
+    if (file_trace || android_open_logged < 32) {
+        ++android_open_logged;
+        printf("Runtime: open(%s)%s\n",guest,dir ? " [directory]" : "");
+    }
+#else
     if (file_trace) printf("Runtime: open(%s)%s\n",guest,dir ? " [directory]" : "");
+#endif
     pthread_mutex_lock(&lock);
     int fd=-1;
     for (int i=3;i<MAX_FILES;++i) if (!files[i].used) { fd=i; break; }
     if (fd<0) { pthread_mutex_unlock(&lock); if (host>=0) close(host); free_listing(dir); return -EMFILE; }
-    files[fd]=(File){.used=1,.host=host,.dir=dir,.overlay=dir ? NULL : overlay_of(guest)};
+    files[fd]=(File){.used=1,.host=host,.save=save && !dir,.dir=dir,.overlay=dir ? NULL : overlay_of(guest)};
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
+    if (files[fd].save) __atomic_add_fetch(&save_writes,1,__ATOMIC_ACQ_REL);
     pthread_mutex_unlock(&lock);
     return fd;
 }
@@ -357,10 +383,17 @@ static int64_t do_close(int fd) {
     pthread_mutex_lock(&lock);
     File *f=get(fd);
     if (!f) { pthread_mutex_unlock(&lock); return -EBADF; }
-    if (f->host>=0) close(f->host);
-    free_listing(f->dir);
+    const File closing=*f;
     *f=(File){0};
     pthread_mutex_unlock(&lock);
+    if (closing.host>=0) {
+        /* The save journal is committed at unmount: the file must be on disk by then. */
+        if (closing.save && runtime_savedata_journaling() && fsync(closing.host))
+            printf("Runtime: save file %s could not be synced (errno=%d)\n",closing.path,errno);
+        close(closing.host);
+    }
+    free_listing(closing.dir);
+    if (closing.save) __atomic_sub_fetch(&save_writes,1,__ATOMIC_ACQ_REL);
     return 0;
 }
 static int host_fd(int fd) {
@@ -387,6 +420,24 @@ static void touch_for_write(void *buffer,uint64_t size) {
         *b=*b;
     }
 }
+/* read, write and lseek share the descriptor's offset, an overlaid read is lseek, pread, lseek, and on Windows pread and
+ * pwrite move the offset too (compat_win.c puts it back): each holds its descriptor's lock, so the guest sees every one
+ * of them whole, as on the console. */
+#define POSITION_LOCKS 64
+static pthread_mutex_t position_locks[POSITION_LOCKS];
+static pthread_once_t position_locks_once=PTHREAD_ONCE_INIT;
+static void position_locks_init(void) {
+    for (int i=0;i<POSITION_LOCKS;++i) pthread_mutex_init(&position_locks[i],NULL);
+}
+static pthread_mutex_t *position_lock(int h) {
+    pthread_once(&position_locks_once,position_locks_init);
+    return &position_locks[(unsigned)h%POSITION_LOCKS];
+}
+#ifdef _WIN32
+#define POSITIONED_MOVES_OFFSET 1
+#else
+#define POSITIONED_MOVES_OFFSET 0
+#endif
 /* The host bytes, zeros past the host file's end, then the overlay's patches on top. */
 static int64_t overlay_pread(const File *f,void *buffer,uint64_t size,int64_t offset) {
     const Overlay *o=f->overlay;
@@ -414,38 +465,68 @@ static int64_t overlay_pread(const File *f,void *buffer,uint64_t size,int64_t of
 /* Only told what was read: an observer has no way to change how a read went for the guest. */
 typedef void (*ReadObserver)(const char *guest,uint64_t offset,uint64_t size);
 static ReadObserver read_observer;
+static ReadObserver trace_read_observer;
 void runtime_file_set_read_observer(ReadObserver observe) { __atomic_store_n(&read_observer,observe,__ATOMIC_RELEASE); }
+void runtime_file_set_trace_read_observer(ReadObserver observe) { __atomic_store_n(&trace_read_observer,observe,__ATOMIC_RELEASE); }
+static int reads_observed(void) {
+    return __atomic_load_n(&read_observer,__ATOMIC_ACQUIRE) || __atomic_load_n(&trace_read_observer,__ATOMIC_ACQUIRE);
+}
 /* The host position a read is about to start at, when someone is watching; -1 otherwise. */
 static int64_t observed_position(int fd,int h) {
-    return fd>=3 && __atomic_load_n(&read_observer,__ATOMIC_ACQUIRE) ? host_lseek(h,0,SEEK_CUR) : -1;
+    return fd>=3 && reads_observed() ? host_lseek(h,0,SEEK_CUR) : -1;
+}
+static int file_path_of(int fd,char *path,size_t size) {
+    pthread_mutex_lock(&lock);
+    const File *f=get(fd);
+    if (f) snprintf(path,size,"%s",f->path);
+    pthread_mutex_unlock(&lock);
+    return f!=NULL;
 }
 static void observe_read(int fd,int64_t offset,int64_t n) {
     ReadObserver observe=__atomic_load_n(&read_observer,__ATOMIC_ACQUIRE);
-    if (!observe || fd<3 || offset<0 || n<=0) return;
+    ReadObserver trace=__atomic_load_n(&trace_read_observer,__ATOMIC_ACQUIRE);
+    if ((!observe && !trace) || fd<3 || offset<0 || n<=0) return;
     char path[sizeof(files[0].path)];
-    pthread_mutex_lock(&lock);
-    const File *f=get(fd);
-    if (f) memcpy(path,f->path,sizeof(path));
-    pthread_mutex_unlock(&lock);
-    if (f) observe(path,(uint64_t)offset,(uint64_t)n);
+    if (!file_path_of(fd,path,sizeof(path))) return;
+    if (observe) observe(path,(uint64_t)offset,(uint64_t)n);
+    if (trace) trace(path,(uint64_t)offset,(uint64_t)n);
+}
+static uint64_t read_failures;
+uint64_t runtime_file_read_failures(void) { return __atomic_load_n(&read_failures,__ATOMIC_RELAXED); }
+/* The guest is told; without this line the log is not. */
+static void note_read_failure(int fd,int64_t offset,uint64_t size,int64_t error) {
+    if (__atomic_fetch_add(&read_failures,1,__ATOMIC_RELAXED)>=32) return;
+    char path[sizeof(files[0].path)]="?";
+    file_path_of(fd,path,sizeof(path));
+    printf("File: read failed %s offset=%lld size=%llu error=%lld\n",path,(long long)offset,
+           (unsigned long long)size,(long long)error);
 }
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
     const File *f=get(fd);
+    pthread_mutex_t *position=position_lock(h);
     if (f && f->overlay) {
-        int64_t at=host_lseek(h,0,SEEK_CUR);
-        if (at<0) return -errno;
-        int64_t n=overlay_pread(f,buffer,size,at);
-        if (n>0 && host_lseek(h,at+n,SEEK_SET)<0) return -errno;
+        pthread_mutex_lock(position);
+        const int64_t at=host_lseek(h,0,SEEK_CUR);
+        int64_t n=at<0 ? -errno : overlay_pread(f,buffer,size,at);
+        const int moved=at>=0 && (n<=0 || host_lseek(h,at+n,SEEK_SET)>=0);
+        const int64_t error=moved ? 0 : -errno;
+        pthread_mutex_unlock(position);
+        if (at<0) return error;
+        if (n<0) note_read_failure(fd,at,size,n);
+        if (!moved) return error;
         if (n>0) { __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED); }
         observe_read(fd,at,n);
         return n;
     }
+    pthread_mutex_lock(position);
     const int64_t at=observed_position(fd,h);
     ssize_t n=host_read(h,buffer,size);
-    if (n<0) return -errno;
+    const int e=n<0 ? errno : 0;
+    pthread_mutex_unlock(position);
+    if (n<0) { note_read_failure(fd,at,size,-e); return -e; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     observe_read(fd,at,n);
     return n;
@@ -455,14 +536,21 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
     const File *f=get(fd);
+    pthread_mutex_t *position=POSITIONED_MOVES_OFFSET ? position_lock(h) : NULL;
     if (f && f->overlay) {
+        if (position) pthread_mutex_lock(position);
         int64_t n=overlay_pread(f,buffer,size,offset);
+        if (position) pthread_mutex_unlock(position);
+        if (n<0) note_read_failure(fd,offset,size,n);
         if (n>0) { __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED); }
         observe_read(fd,offset,n);
         return n;
     }
+    if (position) pthread_mutex_lock(position);
     ssize_t n=pread(h,buffer,size,offset);
-    if (n<0) return -errno;
+    const int e=n<0 ? errno : 0;
+    if (position) pthread_mutex_unlock(position);
+    if (n<0) { note_read_failure(fd,offset,size,-e); return -e; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     observe_read(fd,offset,n);
     return n;
@@ -470,16 +558,23 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
 static int64_t do_write(int fd,const void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
+    pthread_mutex_lock(position_lock(h));
     ssize_t n=host_write(h,buffer,size);
-    if (n<0) return -errno;
+    const int e=n<0 ? errno : 0;
+    pthread_mutex_unlock(position_lock(h));
+    if (n<0) return -e;
     __atomic_add_fetch(&writes,1,__ATOMIC_RELAXED);
     return n;
 }
 static int64_t do_pwrite(int fd,const void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
+    pthread_mutex_t *position=POSITIONED_MOVES_OFFSET ? position_lock(h) : NULL;
+    if (position) pthread_mutex_lock(position);
     ssize_t n=pwrite(h,buffer,size,offset);
-    return n<0 ? -errno : n;
+    const int e=n<0 ? errno : 0;
+    if (position) pthread_mutex_unlock(position);
+    return n<0 ? -e : n;
 }
 static int64_t do_lseek(int fd,int64_t offset,int whence) {
     File *f=get(fd);
@@ -491,8 +586,11 @@ static int64_t do_lseek(int fd,int64_t offset,int whence) {
         return -EINVAL;
     }
     if (f->overlay && whence==2) { offset+=(int64_t)f->overlay->length; whence=0; }
+    pthread_mutex_lock(position_lock(f->host));
     int64_t r=host_lseek(f->host,offset,whence);
-    return r<0 ? -errno : r;
+    const int e=r<0 ? errno : 0;
+    pthread_mutex_unlock(position_lock(f->host));
+    return r<0 ? -e : r;
 }
 static int64_t do_fstat(int fd,GuestStat *out) {
     int h=host_fd(fd);
@@ -561,6 +659,7 @@ static int64_t path_op(const char *guest,int op,int mode) {
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
     if (runtime_savedata_protects(path)) return -EACCES;
+    if (op==2) runtime_savedata_before_change(path);
     int r= op==0 ? mkdir(path,mode ? mode : 0755) : op==1 ? rmdir(path) : unlink(path);
     return r ? -errno : 0;
 }
@@ -571,6 +670,8 @@ static int64_t do_rename(const char *from,const char *to) {
     if (!e) e=translate(to,b,sizeof(b));
     if (e) return -e;
     if (runtime_savedata_protects(a) || runtime_savedata_protects(b)) return -EACCES;
+    runtime_savedata_before_change(a);
+    runtime_savedata_before_change(b);
 #ifdef _WIN32
     /* POSIX rename replaces an existing target; the CRT's fails. */
     return MoveFileExA(a,b,MOVEFILE_REPLACE_EXISTING) ? 0 : -compat_errno_from_win32(GetLastError());
@@ -593,6 +694,7 @@ static int64_t do_truncate(const char *guest,int64_t length) {
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
     if (runtime_savedata_protects(path)) return -EACCES;
+    runtime_savedata_before_change(path);
 #ifdef _WIN32
     int h=open(path,O_RDWR|O_BINARY);
     if (h<0) return -errno;
@@ -678,6 +780,12 @@ int64_t runtime_file_stat(const char *p,void *s) { return do_stat(p,s); }
 int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,s); }
 int64_t runtime_file_getdents(int fd,char *b,uint64_t n,int64_t *base) { return do_getdents(fd,b,n,base); }
 int runtime_file_translate(const char *guest,char *out,size_t size) { return translate(guest,out,size); }
+void runtime_file_counts(size_t *opens_out, size_t *reads_out, uint64_t *bytes_read_out, size_t *missing_out) {
+    if (opens_out) *opens_out = __atomic_load_n(&opens, __ATOMIC_RELAXED);
+    if (reads_out) *reads_out = __atomic_load_n(&reads, __ATOMIC_RELAXED);
+    if (bytes_read_out) *bytes_read_out = __atomic_load_n(&bytes_read, __ATOMIC_RELAXED);
+    if (missing_out) *missing_out = __atomic_load_n(&missing, __ATOMIC_RELAXED);
+}
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);

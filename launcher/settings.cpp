@@ -14,6 +14,8 @@
 
 #include "character_highlight_core.h"
 #include "dcp_comms.h"
+#include "dcp_keyboard_player.h"
+#include "dcp_pad_assign.h"
 #include "dcp_keys.h"
 #include "dcp_launcher.h"
 #include "dcp_resolution.h"
@@ -66,6 +68,9 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kSkipIntroKey, "0"},
     {kJapaneseMenuButtonsKey, "0"},
     {kControllerRumbleKey, "1"},
+    {kNintendoControlsKey, "0"},
+    {kKeyboardPlayerKey, "auto"},
+    {kControllerAssignmentsKey, ""},
     {kControllerExitShortcutKey, "1"},
     {kMouseControlsKey, "1"},
     {kMouseSensitivityKey, "100"},
@@ -78,6 +83,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kEnableBossBattleKey, "0"},
     {kAiCompanionCookingKey, "0"},
     {kShareBossBattleStatisticsKey, "0"},
+    {kShareDeviceDiagnosticsKey, "0"},
     {kControllerCharacterHighlightKey, "back+r3"},
     {kControllerCommsWheelKey, "back+dpad_up"},
     {kUnlockLabyrinthKey, "0"},
@@ -170,6 +176,15 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     }
     if (const std::string mouse_key(key); dcp_mouse_setting_key(mouse_key.c_str())) {
         return dcp_mouse_setting_value_valid(mouse_key.c_str(), std::string(value).c_str()) != 0;
+    }
+    if (key == kKeyboardPlayerKey) {
+        return dcp_keyboard_player_from_name(std::string(value).c_str()) >= 0;
+    }
+    if (key == kControllerAssignmentsKey) {
+        // The game's contract (dcp_pad_assign_load): unusable entries are skipped, the usable ones still apply.
+        DcpPadRequests parsed;
+        dcp_pad_assign_parse(std::string(value).c_str(), &parsed);
+        return value.empty() || parsed.count > 0;
     }
     if (key == kControllerCharacterHighlightKey) {
         return highlight::ChordFromName(value) >= 0;
@@ -313,6 +328,12 @@ LauncherSettings::LauncherSettings(std::filesystem::path file) : file_(std::move
             stored.Get(kRendererKey), stored.Get(DcpRenderer::LegacyVulkanCompatibilityKey))];
         pending_[kRendererKey] = migrated_renderer_;
     }
+    for (const char* legacy_key : kLegacyNintendoControlsKeys) {
+        legacy_nintendo_ = legacy_nintendo_ || stored.Has(legacy_key);
+        if (!stored.Has(kNintendoControlsKey) && stored.GetBool(legacy_key, false)) {
+            pending_[kNintendoControlsKey] = "1";
+        }
+    }
 }
 
 std::string LauncherSettings::Get(std::string_view key, std::string_view def) const {
@@ -335,7 +356,7 @@ bool LauncherSettings::Save() {
             changes.emplace(key, value);
         }
     }
-    if (changes.empty() && !legacy_renderer_) {
+    if (changes.empty() && !legacy_renderer_ && !legacy_nintendo_) {
         return true;
     }
     if (!WriteFile(changes)) {
@@ -391,6 +412,14 @@ bool LauncherSettings::WriteFile(const Values& changes) {
         saved_[kRendererKey] = migrated_renderer_;
     }
     legacy_renderer_ = false;
+    if (legacy_nintendo_) {
+        for (const char* legacy_key : kLegacyNintendoControlsKeys) {
+            if (!DropSettingLines(file_, legacy_key)) {
+                return false;
+            }
+        }
+        legacy_nintendo_ = false;
+    }
     return true;
 }
 
@@ -601,6 +630,12 @@ extern "C" int dcp_controller_rumble(const char* settings_file) {
     return settings.GetBool(kControllerRumbleKey, true) ? 1 : 0;
 }
 
+extern "C" int dcp_nintendo_controls(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.GetBool(kNintendoControlsKey, false) ? 1 : 0;
+}
+
 extern "C" int dcp_unlock_gallery(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
@@ -625,6 +660,12 @@ extern "C" int dcp_share_boss_battle_statistics(const char* settings_file) {
     return settings.GetBool(kShareBossBattleStatisticsKey, false) ? 1 : 0;
 }
 
+extern "C" int dcp_share_device_diagnostics(const char* settings_file) {
+    using namespace dcp;
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.GetBool(kShareDeviceDiagnosticsKey, false) ? 1 : 0;
+}
+
 extern "C" int dcp_leaderboards_publish(const char* settings_file) {
     using namespace dcp;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
@@ -637,14 +678,26 @@ extern "C" unsigned dcp_endgame_unlocks(const char* settings_file) {
     return (settings.GetBool(kUnlockLabyrinthKey, false) ? 1u : 0u) | (settings.GetBool(kUnlockUltimateTowerKey, false) ? 2u : 0u);
 }
 
+static int ForcedEarlyStoryOnline() {
+    const char* forced = std::getenv("DCP_EARLY_STORY_ONLINE");
+    if (!forced || !*forced) return -1;
+    if (!std::strcmp(forced, "1") || !std::strcmp(forced, "on") || !std::strcmp(forced, "true")) return 1;
+    if (!std::strcmp(forced, "0") || !std::strcmp(forced, "off") || !std::strcmp(forced, "false")) return 0;
+    return -1;
+}
+
 extern "C" int dcp_early_story_online(const char* settings_file) {
     using namespace dcp;
-    if (const char* forced = std::getenv("DCP_EARLY_STORY_ONLINE"); forced && *forced) {
-        if (!std::strcmp(forced, "1") || !std::strcmp(forced, "on") || !std::strcmp(forced, "true")) return 1;
-        if (!std::strcmp(forced, "0") || !std::strcmp(forced, "off") || !std::strcmp(forced, "false")) return 0;
-    }
+    if (const int forced = ForcedEarlyStoryOnline(); forced >= 0) return forced;
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
     return settings.GetBool(kEarlyStoryOnlineKey, false) ? 1 : 0;
+}
+
+extern "C" const char* dcp_early_story_online_source(const char* settings_file) {
+    using namespace dcp;
+    if (ForcedEarlyStoryOnline() >= 0) return "environment";
+    const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
+    return settings.Get(kEarlyStoryOnlineKey).empty() ? "default" : "persisted";
 }
 
 extern "C" unsigned dcp_skip_offers(const char* settings_file) {

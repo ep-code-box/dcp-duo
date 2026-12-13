@@ -2,6 +2,7 @@
 #include "dungeon_objects.h"
 #include "dungeon_assist.h"
 
+#include <chrono>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -90,12 +91,24 @@ bool Plausible(uint64_t address) {
     return address >= 0x10000 && address < 0x800000000000ull && (address & 7) == 0;
 }
 
-using GameOfUnit = uint64_t(GUEST_HOOK_ABI*)(uint64_t);
+std::atomic<CharacterHighlightGameCall> g_game_call{nullptr};
+
+uint64_t GameOf(uint64_t function, uint64_t unit) {
+    if (const CharacterHighlightGameCall call = g_game_call.load(std::memory_order_acquire)) {
+        return call(static_cast<uintptr_t>(function), &unit, 1);
+    }
+#if defined(__x86_64__) || defined(_M_X64)
+    using GameOfUnit = uint64_t(GUEST_HOOK_ABI*)(uint64_t);
+    return reinterpret_cast<GameOfUnit>(static_cast<uintptr_t>(function))(unit);
+#else
+    return 0;
+#endif
+}
 
 uint64_t SeatOf(uint64_t unit, int slot) {
     const uint64_t function = Read<uint64_t>(Read<uint64_t>(unit) + kUnitContextVirtual);
     if (!Plausible(function)) return 0;
-    const uint64_t game = reinterpret_cast<GameOfUnit>(static_cast<uintptr_t>(function))(unit);
+    const uint64_t game = GameOf(function, unit);
     if (!Plausible(game)) return 0;
     const uint64_t party = Read<uint64_t>(game + kGamePartyOffset);
     return Plausible(party) ? party + kSeatBase + static_cast<uint64_t>(slot) * kSeatSize : 0;
@@ -291,6 +304,10 @@ extern "C" uint64_t character_highlight_hook_ns_take(uint64_t* calls) {
     return g_observe_ns.exchange(0);
 }
 
+extern "C" void character_highlight_set_game_call(CharacterHighlightGameCall call) {
+    g_game_call.store(call, std::memory_order_release);
+}
+
 extern "C" void character_highlight_observe_local_unit(uint64_t unit) {
     const auto start = std::chrono::steady_clock::now();
     ObserveLocalUnit(unit);
@@ -302,10 +319,12 @@ static void ObserveLocalUnit(uint64_t unit) {
     if (!Plausible(unit)) return;
     const int slot = Read<int32_t>(unit + kUnitSlotOffset);
     if (slot < 0 || slot >= kPlayers) return;
+#ifdef DCP_DUO
     if (slot == character_highlight_local_slot(0)) {
         dungeon_objects_observe_unit(unit);
         dungeon_assist_tick(unit, slot);
     }
+#endif
     const unsigned tick = g_ticks[slot]++;
     if (tick % kSelectionRefreshTicks == 0) RefreshSlot(unit, slot);
     if ((g_enabled_mask.load() & (1u << slot)) && g_table_ready.load() && tick % kSelectionRefreshTicks == 1) {

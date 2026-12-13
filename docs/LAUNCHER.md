@@ -90,13 +90,23 @@ still starts the game directly.
 The launcher never needs Vulkan. Its own window is drawn by an SDL renderer and Dear ImGui; the game's renderer (the **Renderer**
 setting) is a separate choice that the launcher only edits.
 
-**Launcher renderer.** The order is Direct3D 11 then SDL's software renderer on Windows (`d3d11.dll` and `dxgi.dll` stay pinned
-for Direct3D 11, issue #45), and SDL's first working renderer then software on Linux. A renderer counts as opened only after
+**Launcher renderer.** The order is Direct3D 11 then SDL's software renderer on Windows (`d3d11.dll` and `dxgi.dll` are loaded
+from the Windows system folder and stay pinned for Direct3D 11, issue #45), and SDL's first working renderer then software on Linux. A renderer counts as opened only after
 its window, the renderer itself, one texture upload, clear, draw and present, and the Dear ImGui backends all succeeded; any
 failure there releases everything that attempt created and the next renderer is tried (`launcher/launcher_renderer.h`,
 `LauncherHost::OpenRenderer` in `launcher/host.cpp`). Direct3D 11 is not required to be a modern feature level. If no renderer
 opens, a message box of the system (Windows `MessageBoxW`, SDL's message box on Linux) lists what failed and the process exits
 with code 1; the game is not started and the log is kept.
+
+**Interrupted renderer start (issue #109).** A driver that ends the process or hangs inside the Direct3D 11 attempt (SDL's
+accelerated attempt on Linux) returns no failure, so no fallback can follow it. While that attempt runs, `launcher_renderer.pending`
+in the user folder names it and the step it began (`pin`, `window`, `create`, `first_frame`, `imgui_backend`); it is removed as
+soon as the attempt returns, opened or failed. A start that finds the file left behind, with no other copy of the program
+running, leaves that renderer out of Auto and opens with software, and from then on every start does the same, so no start fails
+in turn. Starting once with `--launcher-renderer direct3d11` and getting the launcher, or deleting the file, brings Direct3D 11
+back. If another copy is running (a launcher that hung, or one opening at the same moment), that start uses software without
+recording anything. Software recovery mode, page screenshots and Android never read or write the file; the game's **Renderer**
+setting is not affected. A driver that hangs still leaves that process hidden and running until it is ended.
 
 **Software recovery mode.** For a system where the launcher does not open at all, start the program with the launcher forced and
 SDL's software renderer:
@@ -128,12 +138,14 @@ result code: the probe writes `gpu_probe.pending` into the user folder first and
 the file, skips the probe (the Graphics card row says so) and the launcher opens; delete the file to ask again. A driver that
 hangs inside the probe still freezes the launcher window, which is why software recovery mode skips it.
 
-**Log lines** (`Launcher: startup: ...`, flushed as they are written): `renderer requested=... order=...`, `renderer trying=...`,
-`renderer attempt=... result=ok|failed stage=pin|create|first_frame|imgui_backend reason=...`, `renderer effective=... fallback=0|1
-fallback_reason=...`, `failed kind=sdl_video|no_display|window|renderer detail=... phase=...`, `game renderer setting=...`, `home cache downloads=loaded|missing
+**Log lines** (`Launcher: startup: ...`, flushed as they are written): `renderer skipped=... reason=last_start_unfinished|earlier_start_unfinished|another_instance_running
+unfinished=<renderer>_<step> file=launcher_renderer.pending`, `renderer requested=... order=...`, `renderer trying=...`,
+`renderer module d3d11.dll|dxgi.dll is not the system copy: <path>` (a module of that name was already loaded, such as a wrapper or an overlay), `renderer attempt=...
+result=ok|failed stage=pin|window|create|first_frame|imgui_backend reason=...`, `renderer recovery file not writable`, `renderer
+effective=... fallback=0|1 fallback_reason=... skipped=...`, `failed kind=sdl_video|no_display|window|renderer detail=... phase=...`, `game renderer setting=...`, `home cache downloads=loaded|missing
 service=loaded|missing|expired`, `home refresh started|completed source=downloads|service ...`, `vulkan probe
 starting`, `vulkan probe status=... api=... code=... devices=... usable=...`, and the startup phase of a crash report
-(`Crash: startup phase:`). The CPU check lines (`CPU: missing ...`) and the game's own `Renderer:` and `GPU:` lines are separate,
+(`Crash: startup phase:`, `launcher renderer <renderer> <step>` during an attempt). The CPU check lines (`CPU: missing ...`) and the game's own `Renderer:` and `GPU:` lines are separate,
 which tells a processor failure, an SDL video failure, a Direct3D 11 or software failure, a Vulkan probe failure and a game
 renderer failure apart.
 
@@ -437,6 +449,15 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
   default browser when activated, and nothing else: no request is made to show it, it never takes the Enter default
   from PLAY, and the footer button is left out when the window is too narrow to fit it beside the hint text. It is
   patched into TRG Launcher by `gpu/patches/trg-launcher/0003-sponsor-link.patch`.
+- On Android every external link (author, Sponsor on GitHub, repository, documentation, releases, the Bug Report links)
+  goes through the same `trg::OpenUrl`: the launcher hands the address to its activity, which opens https pages with
+  `ACTION_VIEW`. With no browser or app to take it, or an address that is not an https page (a log's path), a dialog
+  shows the address with a Copy link button.
+- On Android the source choice of Install game, Reinstall game and Install update, and of the PS4 and PS3 save imports,
+  is a centered modal (`MobileChoiceDialog`, `launcher/mobile_dialog.cpp`) over a darkened launcher instead of the
+  desktop popup menu: a title, a short text, a full-width button per source with a file or folder icon, and Cancel, each at
+  least 48 dp high, kept inside the visible area. Back or Cancel closes it; a choice closes it before the system picker
+  opens. Windows, Linux and Steam Deck keep the popup menu. Setting dropdowns are unchanged.
 - The sidebar's Online entry shows the number of friend requests waiting (`trg::Page::badge`, patched in by
   `gpu/patches/trg-launcher/0004-sidebar-badge.patch`).
 
@@ -455,10 +476,11 @@ network Home shows the last known downloads and dashes for the rest; PLAY works 
 | Gameplay | Enable Boss Battle (builds that support it; the host's side of Boss Battle Online) | the next time the Inn menu opens |
 | Gameplay | AI Companion Cooking | at once |
 | Gameplay | Share Boss Battle Statistics (launcher only) | the next game start |
+| Gameplay | Share Device Diagnostics (Android only, launcher only) | the next game start |
 | Gameplay | Skip Intro, Voice Language (builds and game folders that offer it), Frame rate, Story Skip Offer, Tutorial Skip Offer, Unlock Gallery, Unlock Labyrinth of Chaos, Unlock Ultimate + Tower of Mirages | saved now, applies at the next start |
 | Online (Online Play on) | your Online name and friend code (copy with A or Enter), the Connection test, your friends and their status | read only; the test runs on request |
 | Trophies | Trophy Notifications, Notification Position, Duration, Size, Sound and Volume; Test Trophy Notification (Bronze, Silver, Gold, Platinum or All Four, a sample card that unlocks nothing) | at once |
-| Controls | Controller Rumble, Mouse Controls, Pointer Control Mode, Mouse Sensitivity | at once |
+| Controls | Controller Rumble, Nintendo Controls, Mouse Controls, Pointer Control Mode, Mouse Sensitivity | at once |
 | Controls | Japanese Menu Buttons, the hotkeys (read only) | saved now, applies at the next start |
 | Cheats (Online Play off) | the F10 menu's rows, through the same session state | session only, never saved |
 
@@ -503,6 +525,9 @@ use the same defaults).
 | `skip_intro` | 1, 0 | 0 | at game start |
 | `japanese_menu_buttons` | 1, 0 | 0 | at game start |
 | `controller_rumble` | 1, 0 | 1 | at game start; F1 changes it at once |
+| `nintendo_controls` | 1, 0 | 0 | at game start; F1 changes it at once |
+| `keyboard_player` | auto, 1, 2, 3, 4, disabled | auto | at game start; Windows and Linux only; a line that is missing or unusable reads as auto |
+| `controller_assignments` | `<model key>:player1` to `player4` or `disabled` entries joined by commas | empty | at game start; Windows and Linux only; models that are not listed are Auto; an unusable entry is skipped |
 | `controller_exit_shortcut` | 1, 0 | 1 | at game start; L1 + R1 + Options held 2 seconds on one controller closes the game |
 | `hotkey_exit_game` | a key name | `f9` | at game start; closes the game like the title's Exit Game row |
 | `hotkey_character_highlight` | a key name | `f7` | at game start; toggles Character Highlight for the primary local player |
@@ -866,6 +891,16 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   `Skip Intro telemetry: event=startup_redirect from=opening_logos to=title count=1` when the game took the route and
   `Skip Intro telemetry: event=title_reached count=1` when it created the title. Changing it in the F1 Options menu
   needs a restart.
+- **Nintendo Controls** (Controls page, under Controller Rumble): Off by default (`nintendo_controls`). SDL names the four
+  face buttons by position, and the port maps the bottom one to Cross, the right one to Circle, the left one to Square and
+  the top one to Triangle. On trades Cross with Circle and Square with Triangle for every gamepad, including the Steam
+  Virtual Gamepad (`28de:11ff`) that Steam Input presents in place of the physical controller; nothing is decided by
+  manufacturer or device. The swap is applied once in `src/runtime_pad.c` to the default face buttons only (a
+  `DCP_PAD_MAP` choice for a face button stays as given), and changing it in the F1 Options menu takes effect at once. It
+  does not touch the keyboard, the mouse, the touchscreen, the launcher's and F1's own navigation, Japanese Menu Buttons
+  (the game's Confirm and Cancel) or Controller prompts (the pictures), which keep their own settings. On Android it
+  applies to physical gamepads only. A file from the per-player iteration (`nintendo_controls_p1` to `_p4`) is read as On
+  when any of them is On and `nintendo_controls` is absent; the launcher's next save keeps only `nintendo_controls`.
 - **Japanese Menu Buttons** (Controls page, under Controller prompts): Off by default (`japanese_menu_buttons`;
   `DCP_JAPANESE_MENU_BUTTONS` overrides it for a run). The setting picks the menu layout the same way in every build and
   with every text language. Off: Cross confirms and Circle cancels (A and B with Xbox prompts). On: Circle confirms and
@@ -903,6 +938,10 @@ nothing). The frame rate is on the Gameplay page. There is no Performance page. 
   community server in the background (docs/ONLINE.md, Boss Battle statistics); Off sends no statistics and discards
   results still waiting at the next game start. These statistics never rank: public rankings come from Online Play
   (Leaderboards). Not part of the F1 Options menu.
+- **Share Device Diagnostics** (Gameplay page, Android only, after the Boss Battle rows): Off by default
+  (`share_device_diagnostics`), independent of Online Play. On, the app sends one anonymous report after each game run:
+  the device, GPU and Vulkan driver, frame rate and frame-time figures, memory and how the run ended (docs/ONLINE.md,
+  Share Device Diagnostics). Off discards reports not sent yet. Bug reports are separate. Not part of the F1 Options menu.
 - **Enable Boss Battle** (Gameplay page, after Unlock Gallery): Off by default (`enable_boss_battle`). On, the
   Dragon's Haven Inn menu gains a Boss Battle row after Report adventurers; Off leaves the Inn menu as the game has it.
   The row opens the Boss Battle screen on the game's own Options page: Fight All at the top (selectable; the twenty
@@ -992,7 +1031,7 @@ and never writes them. The hooks, the menu and the player targeting are in [CHEA
 
 ## Controls
 
-Xbox controllers work without setup; the keyboard is always on. SDL offers a device as a gamepad only when it has a mapping, so a device without one (a remote-play virtual pad, for example) is logged once per connection as `Runtime: joystick without a gamepad mapping: name (guid ..., vid:pid)`. A line for that GUID in `gamecontrollerdb.txt` in the user folder (the format of SDL's `SDL_GameControllerDB`) makes it a gamepad at the next start; `SDL_GAMECONTROLLERCONFIG`, when set, keeps priority over that file. Under Wine/Proton (`wine_get_version` exported by `ntdll.dll`) the game process sets `SDL_JOYSTICK_HIDAPI=0` before SDL's gamepad subsystem starts (`src/dcp_sdl_compat.h`, called from `loader.c` ahead of the build lookup; issue #42, Bazzite Gaming Mode), for every supported build and language; an explicit `SDL_JOYSTICK_HIDAPI` is kept, and native Windows and Linux are unchanged. Whether Steam Input must also be off there is untested. The page lists the layout implemented in
+Xbox controllers work without setup; the keyboard plays Player 1 unless Keyboard Player says otherwise (Windows and Linux). SDL offers a device as a gamepad only when it has a mapping, so a device without one (a remote-play virtual pad, for example) is logged once per connection as `Runtime: joystick without a gamepad mapping: name (guid ..., vid:pid)`. A line for that GUID in `gamecontrollerdb.txt` in the user folder (the format of SDL's `SDL_GameControllerDB`) makes it a gamepad at the next start; `SDL_GAMECONTROLLERCONFIG`, when set, keeps priority over that file. Under Wine/Proton (`wine_get_version` exported by `ntdll.dll`) the game process sets `SDL_JOYSTICK_HIDAPI=0` before SDL's gamepad subsystem starts (`src/dcp_sdl_compat.h`, called from `loader.c` ahead of the build lookup; issue #42, Bazzite Gaming Mode), for every supported build and language; an explicit `SDL_JOYSTICK_HIDAPI` is kept, and native Windows and Linux are unchanged. Whether Steam Input must also be off there is untested. The page lists the layout implemented in
 `runtime_pad.c` (W A S D and the arrow keys for the sticks, Space, Left Shift, E, Q, 1, 3, R, F, Z, C, I K J L, Enter,
 Tab, Backspace) and that F10 opens the Cheats menu in the game (it also has the one-shot **Add 100 Skill Points**, **Add 1,000 Gold** and **Level Up (+1 Level)**, which are not settings). The dead zone is not a setting.
 
@@ -1034,9 +1073,37 @@ Behaviour in the game: in Hold mode, moving the mouse alone does nothing. A butt
 
 **Local multiplayer**: up to four SDL gamepads, player N on pad handle N and user N (`runtime_pad.c`, `runtime_services.c`).
 A gamepad that is found takes the lowest free slot and logs its user in once; the game opens that user's pad on the
-`LOGIN` event. The keyboard, `DCP_PAD_FILE`, pad recording and replay and the save list's controls belong to Player 1
-only. Unplugging a gamepad closes it and frees its slot, but no `LOGOUT` is sent: the player stays logged in, and the
+`LOGIN` event. `DCP_PAD_FILE`, pad recording and replay, the mouse, the touchscreen and the save list's controls belong to
+Player 1 only. Unplugging a gamepad closes it and frees its slot, but no `LOGOUT` is sent: the player stays logged in, and the
 next gamepad connected takes the lowest free slot, which is not necessarily the same player. A fifth gamepad is ignored.
+
+**Keyboard Player** (Controls page, desktop only; `keyboard_player`, applied at the next game start) says which player the
+keyboard's PS4 controls drive (`src/dcp_keyboard_player.h`, `runtime_pad.c`). Auto, the default and what every earlier
+`dcp.ini` reads as, plays Player 1 beside the first controller (or alone without one) and reserves no player: a controller
+always takes the lowest free player, so a DualShock 4 is Player 1 with a keyboard connected. Player 1 to 4 keeps that player
+for the keyboard: controllers take the lowest free player that is not reserved, and the last controller shares the keyboard's
+player only when every other player is taken, so no controller is dropped while a player is free (Keyboard Player 2 with
+one controller: controller Player 1, keyboard Player 2, which logs in at the start; Keyboard Player 1: keyboard Player 1,
+controller Player 2). Disabled removes the keyboard from the game's input; Player 1 stays connected and idle without a
+controller, and the keyboard still drives the F1 and F10 menus, the port's lists, text entry and every port hotkey. A
+controller that returns takes its own player back; connecting or removing controllers never moves another controller's
+player, and a removed controller leaves no button or axis held. Android has its own assignment and ignores the setting.
+
+**Controller Assignment** (Controls page, desktop only; `controller_assignments`, applied at the next game start) lists the
+controllers SDL sees in the launcher and lets each one be Auto, Player 1 to 4 or Disabled (`src/dcp_pad_assign.h`,
+`src/dcp_pad_owner.h`, `launcher/controller_assignment.cpp`). Nothing is assigned unless chosen, so Auto, the default and what
+every earlier `dcp.ini` reads as, keeps the automatic order above. A controller is named by the key of its SDL GUID (model and
+driver, never the maker's name or a list of known products), so an assignment survives restarts, other USB ports and
+reconnections, and covers every controller of the same model: Disabled turns all of them off, a player goes to the first one
+detected and the others stay Auto, because identical controllers cannot be told apart. Steam Input, DS4Windows, ViGEm and
+other virtual controllers are listed like any other and are never turned off by the port; Disabled on one leaves it out of
+the game. At the start the assigned controllers take their players first; a controller that arrives later takes its player
+and the Auto controller that held it moves to the lowest free player, or is left out when all four are taken, and says so in
+the log. Two controllers assigned to one player: the one that holds it, else the first detected, keeps it and the other takes
+the lowest free player; no controller is dropped while a player is free. An assigned controller beats the player Keyboard
+Player keeps and shares it with the keyboard. The list keeps sixteen models; **Forget** drops the entries of controllers
+that are not connected. The log has one `gamepad N connected` line per controller with its assignment, one line per
+controller left out, and `Runtime: Controller Assignment: N saved` at the start.
 The cheats act on every local human player, Players 1 to 4 (Infinite Gold, which is one pool for the save, excepted); the five Ally cheats act on AI-controlled party allies only, never on a human Player 2 to 4. Fill Health, Set Low Health, Add 100 Skill Points and Level Up (+1 Level) stay on Player 1; Online Play turns every cheat Off. The Experience Multiplier applies to every player's experience award; see [CHEATS.md](CHEATS.md).
 
 **Controller prompts**: PlayStation (original) or Xbox. The game draws its button prompts from one 1024 × 512 BC7

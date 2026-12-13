@@ -114,7 +114,7 @@ export const LEADERBOARDS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS lb_character_formats (account TEXT PRIMARY KEY)`,
   `CREATE INDEX IF NOT EXISTS lb_characters_clean ON lb_characters (clean_level)`,
   `CREATE TABLE IF NOT EXISTS lb_gold (account TEXT PRIMARY KEY, amount INTEGER NOT NULL, integrity INTEGER,
-     reached INTEGER NOT NULL, synced INTEGER NOT NULL)`,
+     reached INTEGER NOT NULL, synced INTEGER NOT NULL, present INTEGER NOT NULL DEFAULT 1)`,
   `CREATE TABLE IF NOT EXISTS lb_combat (period TEXT NOT NULL, account TEXT NOT NULL, id TEXT NOT NULL,
      class INTEGER NOT NULL, damage_taken INTEGER NOT NULL CHECK (typeof(damage_taken) = 'integer' AND damage_taken > 0),
      reached INTEGER NOT NULL, PRIMARY KEY (period, account, id))`,
@@ -141,7 +141,7 @@ const RANKED_ACCOUNTS = [
   `SELECT DISTINCT account FROM lb_player WHERE period = 'all'`,
   `SELECT DISTINCT account FROM lb_trophy_hunters WHERE period = 'all'`,
   'SELECT DISTINCT account FROM lb_trophy_sync',
-  'SELECT account FROM lb_gold WHERE integrity = 0 AND amount > 0',
+  'SELECT account FROM lb_gold WHERE present = 1 AND integrity = 0 AND amount > 0',
   'SELECT DISTINCT account FROM lb_characters WHERE active = 1 AND clean_level > 0',
   `SELECT DISTINCT s.account FROM lb_combat s JOIN lb_characters c
      ON c.account = s.account AND c.id = s.id AND c.class = s.class WHERE s.period = 'all' AND c.active = 1 AND c.clean_level > 0`,
@@ -224,6 +224,10 @@ export function readQuery(msg) {
 }
 
 const queryKey = (q, period) => [q.board, period, q.klass, q.difficulty, q.mode, q.boss, q.np ?? ''].join('|');
+
+// A character's cheat and Editor flags, once reported, are never taken back by a later snapshot (a lost or reset local
+// integrity file, a restore): they only grow. Unknown or clean otherwise follows the latest snapshot.
+const keptIntegrity = (before, now) => (before > 0 ? before | (now > 0 ? now : 0) : now);
 
 // Ties: the earlier result ranks first, then the account, so the order never changes between two reads.
 const byAccount = (a, b) => (a.account < b.account ? -1 : a.account > b.account ? 1 : 0);
@@ -324,6 +328,8 @@ export class Leaderboards {
         sql.run('UPDATE lb_characters SET clean_difficulty = difficulty WHERE integrity = 0 AND level = clean_level');
       });
     }
+    const goldColumns = new Set(sql.all('PRAGMA table_info(lb_gold)').map((column) => column.name));
+    if (!goldColumns.has('present')) sql.run('ALTER TABLE lb_gold ADD COLUMN present INTEGER NOT NULL DEFAULT 1');
   }
 
   reportCombat(account, events, now, transaction) {
@@ -574,7 +580,7 @@ export class Leaderboards {
     const clauses = ['period = ?'];
     const args = [period];
     if (table === 'lb_trophy_sync') return { sql: 'np = ?', args: [q.np] };
-    if (table === 'lb_gold') return { sql: 'integrity = 0 AND amount > 0', args: [] };
+    if (table === 'lb_gold') return { sql: 'present = 1 AND integrity = 0 AND amount > 0', args: [] };
     if (table === 'lb_characters') {
       clauses[0] = 'active = 1 AND clean_level > 0';
       args.length = 0;
@@ -961,10 +967,11 @@ export class Leaderboards {
       FROM lb_characters WHERE account = ?`, account).map((r) => [r.id, r]));
     if (modern) this.sql.run('INSERT OR IGNORE INTO lb_character_formats (account) VALUES (?)', account);
     let changed = false;
-    for (const c of snap.characters) {
-      const before = old.get(c.id);
-      if (modern && before && before.class !== c.class) throw new Refused('class');
-      old.delete(c.id);
+    for (const sent of snap.characters) {
+      const before = old.get(sent.id);
+      if (modern && before && before.class !== sent.class) throw new Refused('class');
+      old.delete(sent.id);
+      const c = { ...sent, integrity: keptIntegrity(before?.integrity, sent.integrity) };
       const clean = c.integrity === 0;
       const cleanLevel = clean ? Math.max(c.level, before?.clean_level ?? 0) : before?.clean_level ?? 0;
       const cleanAt = !before || cleanLevel !== before.clean_level ? (cleanLevel > 0 ? now : 0) : before.clean_at;
@@ -987,15 +994,21 @@ export class Leaderboards {
       else this.sql.run('DELETE FROM lb_characters WHERE account = ? AND id = ?', account, id);
       changed = true;
     }
-    const gold = this.sql.get('SELECT amount, integrity, reached FROM lb_gold WHERE account = ?', account);
+    // The account's one Gold Held record keeps its reported cheat and Editor flags as a character does; without gold in
+    // the snapshot a flagged record is only hidden, so its flags come back with the next balance.
+    const gold = this.sql.get('SELECT amount, integrity, present FROM lb_gold WHERE account = ?', account);
     if (!snap.gold && gold) {
-      this.sql.run('DELETE FROM lb_gold WHERE account = ?', account);
-      changed = true;
-    } else if (snap.gold && (!gold || gold.amount !== snap.gold.amount || gold.integrity !== snap.gold.integrity)) {
-      this.sql.run(`INSERT INTO lb_gold (account, amount, integrity, reached, synced) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(account) DO UPDATE SET amount = excluded.amount, integrity = excluded.integrity, reached = excluded.reached,
-        synced = excluded.synced`, account, snap.gold.amount, snap.gold.integrity, now, now);
-      changed = true;
+      if (!(gold.integrity > 0)) this.sql.run('DELETE FROM lb_gold WHERE account = ?', account);
+      else if (gold.present) this.sql.run('UPDATE lb_gold SET present = 0, synced = ? WHERE account = ?', now, account);
+      changed ||= !(gold.integrity > 0) || gold.present === 1;
+    } else if (snap.gold) {
+      const integrity = keptIntegrity(gold?.integrity, snap.gold.integrity);
+      if (!gold || gold.amount !== snap.gold.amount || gold.integrity !== integrity || !gold.present) {
+        this.sql.run(`INSERT INTO lb_gold (account, amount, integrity, reached, synced, present) VALUES (?, ?, ?, ?, ?, 1)
+          ON CONFLICT(account) DO UPDATE SET amount = excluded.amount, integrity = excluded.integrity, reached = excluded.reached,
+          synced = excluded.synced, present = 1`, account, snap.gold.amount, integrity, now, now);
+        changed = true;
+      }
     }
     if (changed) {
       this.memo.clear();
@@ -1164,7 +1177,7 @@ export class Leaderboards {
     const characters = this.sql.all(`SELECT id, name, class, level, difficulty, integrity, clean_level FROM lb_characters
       WHERE account = ? AND active = 1 ORDER BY level DESC, id ASC`, viewer).map((r) => ({ name: r.name, class: CLASS_IDS[r.class] ?? null,
       level: r.level, difficulty: DIFFICULTIES[r.difficulty] ?? null, integrity: r.integrity, ranked_level: r.clean_level || null }));
-    const gold = this.sql.get('SELECT amount, integrity FROM lb_gold WHERE account = ?', viewer);
+    const gold = this.sql.get('SELECT amount, integrity FROM lb_gold WHERE account = ? AND present = 1', viewer);
     const combat = visible ? this.myCombat(viewer) : [];
     return {
       name: this.people.nameOf(viewer),

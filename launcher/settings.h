@@ -68,6 +68,16 @@ inline constexpr char kSkipIntroKey[] = "skip_intro";
 inline constexpr char kJapaneseMenuButtonsKey[] = "japanese_menu_buttons";
 // Forwards the game's vibration requests to the controllers (src/runtime_pad.c); On by default.
 inline constexpr char kControllerRumbleKey[] = "controller_rumble";
+// Trades Cross with Circle and Square with Triangle on every gamepad (src/dcp_pad_face.h); Off by default.
+inline constexpr char kNintendoControlsKey[] = "nintendo_controls";
+// Earlier per-player keys: read once, folded into kNintendoControlsKey and dropped on the next write.
+inline constexpr const char* kLegacyNintendoControlsKeys[] = {"nintendo_controls_p1", "nintendo_controls_p2",
+                                                              "nintendo_controls_p3", "nintendo_controls_p4"};
+// Which player the desktop keyboard plays: auto, 1 to 4 or disabled (src/dcp_keyboard_player.h); read when the game starts.
+inline constexpr char kKeyboardPlayerKey[] = "keyboard_player";
+// The player each controller model was assigned, "<model key>:<player1..4|disabled>" entries joined by commas; models that
+// are not listed are Auto (src/dcp_pad_assign.h). Desktop only; read when the game starts.
+inline constexpr char kControllerAssignmentsKey[] = "controller_assignments";
 // L1 + R1 + Options held for two seconds closes the game (src/dcp_exit_shortcut.h); On by default.
 inline constexpr char kControllerExitShortcutKey[] = "controller_exit_shortcut";
 inline constexpr char kMouseControlsKey[] = "mouse_controls";
@@ -90,6 +100,8 @@ inline constexpr char kEnableBossBattleKey[] = "enable_boss_battle";
 inline constexpr char kAiCompanionCookingKey[] = "ai_companion_cooking";
 // Share Boss Battle Statistics (src/boss_battle_telemetry.h): Off by default, independent of Online Play.
 inline constexpr char kShareBossBattleStatisticsKey[] = "share_boss_battle_statistics";
+// Share Device Diagnostics (Android): one anonymous report per finished game run; Off by default.
+inline constexpr char kShareDeviceDiagnosticsKey[] = "share_device_diagnostics";
 // The controller chord that toggles Character Highlight for the player its controller drives (src/character_highlight_core.h).
 inline constexpr char kControllerCharacterHighlightKey[] = "controller_character_highlight";
 // The controller shortcut that opens the Comms Wheel in online rooms (src/dcp_comms.h).
@@ -189,6 +201,7 @@ private:
     // The file still holds the retired vulkan_compatibility key; the next write folds it into renderer.
     bool legacy_renderer_ = false;
     std::string migrated_renderer_;
+    bool legacy_nintendo_ = false;
 };
 
 // Online Play keeps every saved cheat Off, both multipliers included. True when a setting changed (pending until Save).

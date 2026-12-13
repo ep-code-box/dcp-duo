@@ -11,9 +11,11 @@
 #include <sys/ucontext.h>
 #else
 #include <sys/ucontext.h>
-#if defined(__aarch64__)
-#include <asm/sigcontext.h>
 #endif
+
+#if defined(ARCH_ARM64) && !defined(_WIN32) && !defined(__APPLE__)
+#include <asm/sigcontext.h>
+#include <cstring>
 #endif
 
 namespace Common {
@@ -48,14 +50,23 @@ bool IsWriteError(void* ctx) {
 #elif defined(ARCH_X86_64)
     return ((ucontext_t*)ctx)->uc_mcontext.gregs[REG_ERR] & 0x2;
 #elif defined(ARCH_ARM64)
-    // Linux arm64: the fault's ESR is an esr_context record in the signal frame; bit 6 (WnR) marks a write.
-    const auto* head = reinterpret_cast<const _aarch64_ctx*>(((ucontext_t*)ctx)->uc_mcontext.__reserved);
-    while (head->magic) {
-        if (head->magic == ESR_MAGIC)
-            return (reinterpret_cast<const esr_context*>(head)->esr & 0x40) != 0;
-        head = reinterpret_cast<const _aarch64_ctx*>(reinterpret_cast<const char*>(head) + head->size);
+    // The kernel appends the syndrome register as a record of the signal frame; bit 6 is "write, not read".
+    const auto& mcontext = ((ucontext_t*)ctx)->uc_mcontext;
+    const auto* records = reinterpret_cast<const unsigned char*>(mcontext.__reserved);
+    for (size_t at = 0; at + sizeof(_aarch64_ctx) <= sizeof(mcontext.__reserved);) {
+        _aarch64_ctx head;
+        std::memcpy(&head, records + at, sizeof(head));
+        if (head.magic == ESR_MAGIC && at + sizeof(esr_context) <= sizeof(mcontext.__reserved)) {
+            esr_context esr;
+            std::memcpy(&esr, records + at, sizeof(esr));
+            return (esr.esr & 0x40) != 0;
+        }
+        if (head.magic == 0 || head.size < sizeof(head)) {
+            break;
+        }
+        at += head.size;
     }
-    return true;
+    return false;
 #else
 #error "Unsupported architecture"
 #endif

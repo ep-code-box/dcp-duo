@@ -14,7 +14,9 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include <fmt/ranges.h>
 
@@ -24,6 +26,9 @@
 #include "core/emulator_settings.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#if defined(__ANDROID__) && !defined(DCP_DUO)
+#include "vulkan_driver.h"
+#endif
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -37,6 +42,30 @@ namespace Vulkan {
 
 static const char* const VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
 static const char* const CRASH_DIAGNOSTIC_LAYER_NAME = "VK_LAYER_LUNARG_crash_diagnostic";
+static std::atomic<bool> g_debug_utils_enabled{false};
+
+bool IsDebugUtilsEnabled() noexcept {
+    return g_debug_utils_enabled.load(std::memory_order_acquire);
+}
+
+void SetDebugUtilsEnabled(bool enabled) noexcept {
+    g_debug_utils_enabled.store(enabled, std::memory_order_release);
+}
+
+void ClearDebugUtilsDispatch() noexcept {
+    auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
+    d.vkCreateDebugUtilsMessengerEXT = nullptr;
+    d.vkDestroyDebugUtilsMessengerEXT = nullptr;
+    d.vkSubmitDebugUtilsMessageEXT = nullptr;
+    d.vkSetDebugUtilsObjectNameEXT = nullptr;
+    d.vkSetDebugUtilsObjectTagEXT = nullptr;
+    d.vkQueueBeginDebugUtilsLabelEXT = nullptr;
+    d.vkQueueEndDebugUtilsLabelEXT = nullptr;
+    d.vkQueueInsertDebugUtilsLabelEXT = nullptr;
+    d.vkCmdBeginDebugUtilsLabelEXT = nullptr;
+    d.vkCmdEndDebugUtilsLabelEXT = nullptr;
+    d.vkCmdInsertDebugUtilsLabelEXT = nullptr;
+}
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
     vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,
@@ -65,17 +94,6 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
     return VK_FALSE;
 }
 
-#if defined(VK_USE_PLATFORM_ANDROID_KHR)
-vk::SurfaceKHR CreateAndroidSurface(vk::Instance instance, void* native_window) {
-    vk::SurfaceKHR surface{};
-    const vk::AndroidSurfaceCreateInfoKHR android_ci = {.window = static_cast<ANativeWindow*>(native_window)};
-    if (instance.createAndroidSurfaceKHR(&android_ci, nullptr, &surface) != vk::Result::eSuccess) {
-        return {};
-    }
-    return surface;
-}
-#endif
-
 vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& emu_window) {
     const auto& window_info = emu_window.GetWindowInfo();
     vk::SurfaceKHR surface{};
@@ -85,7 +103,9 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& e
         const vk::AndroidSurfaceCreateInfoKHR android_ci = {
             .window = static_cast<ANativeWindow*>(window_info.render_surface),
         };
-        if (instance.createAndroidSurfaceKHR(&android_ci, nullptr, &surface) != vk::Result::eSuccess) {
+
+        if (instance.createAndroidSurfaceKHR(&android_ci, nullptr, &surface) !=
+            vk::Result::eSuccess) {
             LOG_CRITICAL(Render_Vulkan, "Failed to initialize Android surface");
             UNREACHABLE();
         }
@@ -254,9 +274,20 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
 
 std::vector<const char*> GetInstanceLayers(bool enable_validation, bool enable_crash_diagnostic) {
     const auto [properties_result, properties] = vk::enumerateInstanceLayerProperties();
-    if (properties_result != vk::Result::eSuccess || properties.empty()) {
+    if (properties_result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "Failed to query layer properties: {}",
                   vk::to_string(properties_result));
+        return {};
+    }
+    if (properties.empty()) {
+        if (enable_validation) {
+            LOG_WARNING(Render_Vulkan, "Requested layer {} is not available (0 layers installed)",
+                        VALIDATION_LAYER_NAME);
+        }
+        if (enable_crash_diagnostic) {
+            LOG_WARNING(Render_Vulkan, "Requested layer {} is not available (0 layers installed)",
+                        CRASH_DIAGNOSTIC_LAYER_NAME);
+        }
         return {};
     }
 
@@ -315,8 +346,17 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
 #endif
 
 #ifdef __ANDROID__
+#ifdef DCP_DUO
     // dcp: the system driver or a packaged Turnip (src/android_vulkan.c).
     VULKAN_HPP_DEFAULT_DISPATCHER.init(dcp_android_vk_gipa());
+#else
+    // One driver per process (system or Turnip): VMA and every dispatch table take its pointers from here.
+    char driver_error[512] = "";
+    const auto driver_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        dcp_vulkan_driver_gipa(driver_error, sizeof(driver_error)));
+    ASSERT_MSG(driver_gipa, "Vulkan driver: {}", driver_error);
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(driver_gipa);
+#endif
 #else
     static vk::detail::DynamicLoader dl;
     VULKAN_HPP_DEFAULT_DISPATCHER.init(
@@ -476,7 +516,16 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     ASSERT_MSG(instance_result == vk::Result::eSuccess, "Failed to create instance: {}",
                vk::to_string(instance_result));
 
+    const bool has_debug_utils =
+        std::ranges::any_of(extensions, [](const char* ext) {
+            return std::strcmp(ext, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+        });
+    SetDebugUtilsEnabled(has_debug_utils);
+
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
+    if (!has_debug_utils) {
+        ClearDebugUtilsDispatch();
+    }
 
     // Vulkan-Hpp's header-only dispatcher only fills the VK_USE_PLATFORM_* surface entry points when
     // those macros are defined in the translation unit that provides DispatchLoaderDynamic::init.
@@ -522,6 +571,10 @@ vk::ResultValue<vk::UniqueInstance> CreateProbeInstance(u32 api_version) {
 }
 
 vk::UniqueDebugUtilsMessengerEXT CreateDebugCallback(vk::Instance instance) {
+    if (!IsDebugUtilsEnabled() || !VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateDebugUtilsMessengerEXT) {
+        LOG_WARNING(Render_Vulkan, "VK_EXT_debug_utils unavailable; skipping debug callback");
+        return {};
+    }
     const vk::DebugUtilsMessengerCreateInfoEXT msg_ci = {
         .messageSeverity = vk::DebugUtilsMessageSeverityFlagBitsEXT::eInfo |
                            vk::DebugUtilsMessageSeverityFlagBitsEXT::eError |

@@ -19,7 +19,7 @@ class Instance;
 
 namespace DcpOverlay {
 
-#ifdef __ANDROID__
+#ifdef DCP_DUO
 enum class DashMenu { None, Options, Cheats, Close, Up, Down, Left, Right, Confirm, Previous, Next };
 void RequestDashMenu(DashMenu action);
 DashMenu CurrentDashMenu();
@@ -51,13 +51,18 @@ bool Visible();
 void LogPresent();
 u64 PresentedFrames();
 
-/// Present thread: draws into `view` (layout ColorAttachmentOptimal).
-void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
+/// Present thread: draws into `view` (layout ColorAttachmentOptimal). `display` is the picture's orientation; a
+/// swapchain pre-rotated by `pre_transform` (Android) gets the overlay turned with the game picture.
+void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent, vk::Extent2D display,
+            u32 pre_transform);
 /// The same over the bound OpenGL framebuffer.
 void RenderOpenGL(u32 width, u32 height);
 
 /// The window's display content scale (DPI): the cheat menu grows with it.
 void SetDisplayScale(float scale);
+/// The screen's safe area in pixels of a view_width x view_height view (Android: cutout and rounded corners); the
+/// corner panels stay inside it.
+void SetSafeArea(float left, float top, float right, float bottom, float view_width, float view_height);
 
 /// The cheat menu or a game dialog is shown: the game's input is held neutral.
 bool CapturesInput();

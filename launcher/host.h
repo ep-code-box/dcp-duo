@@ -3,6 +3,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,10 +30,36 @@ struct HostOptions {
     std::optional<WindowPlacement> restore;  // used when it lies on a display
     bool hidden = false;                     // page screenshots without showing the window
     std::string renderer = std::string(kLauncherRendererAuto); // --launcher-renderer; never saved
+    std::filesystem::path renderer_marker;                     // kRendererMarker in the user folder; empty: no recovery
+    std::function<bool()> another_instance;                    // another copy of this program is running
 };
 
 // A message box of the system itself, for when no renderer opens. Independent of SDL's renderers and of Vulkan.
 void ShowNativeError(const std::string& title, const std::string& text);
+
+#ifdef __ANDROID__
+// Screens of the Android app itself, opened by LauncherActivity (it polls NativeBridge.nativeLauncherAndroidAction).
+// kImportPackage and kImportFolder open the system picker; its answer arrives through TakeAndroidPick.
+enum class AndroidAction { kNone = 0, kImportPackage = 1, kImportFolder = 2, kRecovery = 3 };
+void RequestAndroidAction(AndroidAction action);
+
+// The system picker's answer. A package is an open descriptor the launcher then owns; a folder is first copied into the
+// app (kCopying, done of total bytes) and installed from that copy.
+struct AndroidPick {
+    enum class State { kNone, kCopying, kPackage, kFolder, kCancelled, kFailed };
+    State state = State::kNone;
+    int fd = -1;
+    std::string path;
+    std::string detail;
+    uint64_t done = 0, total = 0;
+};
+// A finished answer once, then kNone; kCopying until the copy ends.
+AndroidPick TakeAndroidPick();
+// Stops the folder copy; the activity then reports kCancelled.
+void CancelAndroidPick();
+// The screen's density-independent pixel size in physical pixels; 0 when unknown.
+float AndroidDisplayDensity();
+#endif
 
 class LauncherHost {
 public:
@@ -70,7 +98,8 @@ private:
     struct Geometry;
     bool Fail(StartupFailure failure, const std::string& detail);
     SDL_Window* OpenWindow(const HostOptions& options, const Geometry& geometry);
-    std::optional<RendererFailure> OpenRenderer(const HostOptions& options, const Geometry& geometry, std::string_view name);
+    std::optional<RendererFailure> OpenRenderer(const HostOptions& options, const Geometry& geometry, std::string_view name,
+                                                const RendererStep& reached);
     std::optional<RendererFailure> ProbeFirstFrame();
     void ReleaseWindow();
     bool PumpEvents();

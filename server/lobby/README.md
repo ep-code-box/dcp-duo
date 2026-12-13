@@ -102,6 +102,13 @@ connection's attachment and is never sent to another player.
 - `/admin/api/summary` carries `live.integrity` (players online now per `clean`, `cheat`, `editor`, `both`, `unknown`) and
   `clean_online_required`; `/admin/api/history` the `integrity` dimension, sessions started per category, one row write
   per counted session beside the platform one. `/stats` has none of it.
+- `/admin/api/summary` carries `clients`: `format` (2; an earlier revision sent a bare list of rows), `connections`, `accounts` and `online` totals and `rows`, the signed-in
+  connections grouped by their hello as sent (version and platform verbatim, `online_protocol`, `game`, `kind`
+  `game`/`launcher`/`background`/`not stated`, `listed`, `in_room`, and the hello `flags` `story_session`,
+  `boss_battle_session`, `appearance_sync`, `combat_room`, `integrity_flags`), each with `connections`, `accounts` and
+  `online`, the accounts it adds to the live figures, so a version's rows add up to its Port version count. A field an
+  older connection never stored is empty or `null`, never guessed. A failed breakdown is `{ "error": "..." }`, not an
+  empty list. Nothing else about the players. The dashboard shows it under Connected clients as reported.
 
 This only reads what official clients report; it is not anti-cheat.
 
@@ -186,6 +193,40 @@ wrangler deployments list                                                    # w
 wrangler tail dcp-lobby --format pretty --search "Boss Battle telemetry error"   # live errors, read only
 ```
 
+### Android devices on the dashboard
+
+**`device.report`** (Share Device Diagnostics, Android only; any signed-in socket, `presence: false` included; hello
+advertises `capabilities.device_diagnostics: 1`):
+
+```
+{"op": "device.report", "seq": 3, "reports": [{"id": "<32 hex>", "format": 1, "age_ms": 2500, "version": "1.7.0", "share": true,
+  "device": {...}, "graphics": {...}, "game": {...}, "session": {"outcome": "normal", "duration_s": 660, ...}}]}
+```
+
+Up to 10 reports per request, each answered `accepted`, `duplicate` (its id was already stored: the client forgets it) or
+`rejected` with a reason (`bad_id`, `format`, `malformed`, `expired` after 14 days, `no_consent`, `daily_cap`). Field
+names, ranges and outcome names are in `src/device_diagnostics.js` (`readDeviceReport`); every text is printable ASCII up
+to 64 characters, and a missing value is stored empty and shown as unavailable. Rate limits are their own
+(`device_report_limited`, answered `limit`): per account a burst of 4 requests then one a minute, per address a burst of 12
+then one every 20 s, and for the whole lobby a burst of 100 then one a second. Older desktop and
+Android clients never send it and see the same protocol.
+
+**Tables** (`CREATE TABLE IF NOT EXISTS`, no Wrangler migration; nothing existing changes):
+
+| Table | Holds | Kept |
+|---|---|---|
+| `device_sessions` | one row per accepted report: the day (never the time), versions, device, RAM range, GPU and driver, render size, outcome, crash signal, lengths, frames, the 14 frame-time buckets, freezes, memory pressure, RSS and PSS; no account, address or report id | 90 days, at most 5000 rows a day |
+| `device_reports` | report ids, for deduplication only | 30 days |
+| `device_diagnostics_health` | received, accepted, duplicate, rejected (per reason) per day | 30 days |
+
+**`/admin/api/android`** (dashboard token only; `days` 1 to 90, default 30; filters `version`, `android`, `gpu`,
+`driver`, `model`) serves the **Android Devices** section: runs, devices, crash, abnormal and graphics start failure
+counts; outcomes; distributions by model, manufacturer, Android version, API level, SoC, GPU, Vulkan device, driver,
+Turnip version, Vulkan version, RAM range, run length, crash signal and Online Play; and tables by device, GPU and driver
+with crash and abnormal rates, average FPS (frames over time on screen), frame-time p50, p95 and p99, severe stalls
+(frames over 250 ms) per hour of play and memory. Every group shows its run count; a rate, average or percentile of a group
+with fewer than 5 runs is withheld. Nothing of it is in `/stats` or any public answer.
+
 ### Leaderboards
 
 Public rankings of the whole game (`src/leaderboards.js`, `src/trophy_collection.js`; rules in docs/ONLINE.md,
@@ -215,7 +256,7 @@ from it; its rows stay and come back when it is turned on.
 | `lb_trophies`, `lb_trophy_hunters` | clean unlocks, once per account, set and trophy; per period | as above |
 | `lb_participation` | Leaderboard Participation per account | always |
 | `lb_characters` | one row per account and character id: name, class, level, difficulty, flags, the level reached clean | replaced by each snapshot |
-| `lb_gold` | Gold Held: one balance per account with its flags | replaced by each snapshot |
+| `lb_gold` | Gold Held: one balance per account with its flags, which only grow; `present` 0 hides a flagged balance a snapshot no longer holds (column added on start, no Wrangler migration) | replaced by each snapshot, flags kept |
 | `lb_events` | ids of stage and trophy events, for deduplication | 90 days |
 | `lb_encounters`, `lb_encounter_members`, `lb_pending`, `lb_notes` | online fight verdicts, waiting results, reasons a result did not rank | 30 days / 7 days / always |
 
@@ -289,7 +330,10 @@ Every protection below is invisible to a client that behaves, and none changes t
   socket attachment. Publishing is limited per account (burst 6, then one per 10 s), reading per account (burst 6, then
   one per 5 s) and per address group (burst 60, then 3 per second; a refusal spends neither), and a request by handle per
   account (burst 10, then one per 15 s) on top of the usual friend limits. Answers hold at most 100 rows and an unchanged
-  list is not sent again. Refusals are counted as `public_lobby_limited`. See `docs/ONLINE.md`.
+  list is not sent again. Refusals are counted as `public_lobby_limited`. A row holds the handle, the name, the relation and
+  the client as reported: `version` only in an official build's `MAJOR.MINOR.PATCH` form (otherwise empty, with
+  `version_unrecognized: true` when something else was sent) and `platform` only when it is Windows, Linux, Steam Deck or
+  Android (otherwise empty). Friend rows, room members and search owners apply the same rule. See `docs/ONLINE.md`.
 - **Established sockets**: a frame costs an invocation before any code can refuse it, so the lobby bounds how many an abusive
   socket gets and keeps that state in the socket's attachment, which a rebuilt object still has. Before sign-in a socket
   is handled for 3 frames, text and binary together (the client sends one), and the 4th closes it with 1008 (`sign in first`).
@@ -364,7 +408,10 @@ only when exactly the announced size arrived. The worker binds BLOBs as an `Arra
 of their own (`incidentDumpAddress`) and cost no report quota. The newest 100 dumps are kept, an unfinished one is dropped a day
 after its report, and deleting a report deletes its dump and chunks. In `/admin`, a report's detail shows **Crash report** as
 `Stored` (name and size), `Announced, upload not finished` or `No crash report`, separate from its status and player
-feedback, and **Download minidump** (stored dumps only) saves it as `<ticket>-<dump name>` through the token.
+feedback, and **Download minidump** (stored dumps only) saves it as `<ticket>-<dump name>` through the token. When the
+log itself records a crash (an `[outcome]` native crash line, as Android writes), **Crash report** reads `No separate crash
+file; the log records the crash` and the detail lists the crash category, signal, crash thread and the logged backtrace
+frames; no attachment is implied.
 
 **Report status** is set in the detail: a status, a fixed version (Fixed only; leaving Fixed clears it) and an optional message of
 500 characters, stored and shown as plain text. **Save status** posts to `/admin/api/incidents/<ticket>/status`; nothing is

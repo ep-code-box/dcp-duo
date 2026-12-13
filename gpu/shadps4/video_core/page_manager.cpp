@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "common/spin_lock.h"
 #include <boost/container/small_vector.hpp>
 #include "dcp_toggles.h"
 #include "common/assert.h"
@@ -20,6 +19,9 @@
 #ifndef _WIN64
 #include <sys/mman.h>
 #include "common/adaptive_mutex.h"
+#ifndef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP // bionic has no adaptive mutex
+#include "common/spin_lock.h"
+#endif
 #else
 #include <windows.h>
 #endif

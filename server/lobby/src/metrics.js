@@ -19,7 +19,7 @@ export const DIAGNOSTICS = new Set(['ws_upgrade_accepted', 'ws_upgrade_limited',
   'relay_abuse_closed', 'party_report_limited', 'comms_report_limited', 'public_endpoint_limited', 'incident_filed', 'incident_dump_stored', 'incident_limited',
   'incident_hourly_limited', 'incident_daily_limited', 'public_lobby_limited', 'write_limited', 'lobby_abuse_closed',
   'ws_text_messages', 'ws_binary_messages', 'ws_control_limited', 'ws_preauth_closed', 'relay_overrun', 'relay_invalid',
-  'relay_suspended', 'appearance_limited', 'boss_report_limited', 'leaderboard_limited', 'leaderboard_error', 'stats_write_failed']);
+  'relay_suspended', 'appearance_limited', 'boss_report_limited', 'device_report_limited', 'leaderboard_limited', 'leaderboard_error', 'stats_write_failed']);
 export const PLATFORMS = ['Windows', 'Linux', 'Steam Deck', 'Android'];
 export const PLATFORM_ORDER = [...PLATFORMS, 'Other'];
 const PC_PLATFORMS = ['Windows', 'Linux', 'Steam Deck'];
@@ -78,6 +78,13 @@ export const platformBit = (platform) => 1 << PLATFORM_ORDER.indexOf(platformCat
 export const platformsOfMask = (mask) => PLATFORM_ORDER.filter((_, i) => mask & (1 << i));
 
 export const platformMix = (mask) => platformsOfMask(mask).join('+');
+
+// Every official build reports the CMake project VERSION, which the build requires to be MAJOR.MINOR.PATCH. The form
+// alone proves nothing about the client: it is what a client said, never a verified release.
+const PORT_VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+export const reportedVersion = (text) => (typeof text === 'string' && PORT_VERSION.test(text) ? text : '');
+export const reportedPlatform = (text) => (PLATFORMS.includes(text) ? text : '');
 
 export function versionCategory(text) {
   if (!text) return 'Unknown';

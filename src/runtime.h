@@ -13,12 +13,19 @@ typedef dcp_jmp_buf sigjmp_buf;
 #endif
 /* Recovery point for speculative guest memory reads on this thread (probe.c fault handler). */
 extern __thread sigjmp_buf *runtime_fault_recover;
-#if defined(__aarch64__) /* Android: guest code runs in Box64, host functions use the native ABI (android/) */
-#define ABI
-#else
+#if defined(__x86_64__) || defined(_M_X64)
 #define ABI __attribute__((sysv_abi))
+#else
+#define ABI
 #endif
 typedef void (ABI *GuestCallback)(void);
+typedef void (*RuntimeStopHandler)(const char *reason, int code);
+typedef void (*RuntimeGuestFaultHandler)(const char *thread_name, uint32_t trap, uint32_t error, uint64_t rip,
+                                         uint64_t rsp, uint64_t rbp, uint64_t rax, uint64_t rdi);
+void runtime_set_stop_handler(RuntimeStopHandler handler);
+int runtime_stop(const char *reason, int code);
+void runtime_set_cancel_flag(const volatile int *flag);
+int runtime_is_cancelled(void);
 void runtime_start(uint64_t capabilities);
 uintptr_t runtime_resolve(const char *name, int is_data);
 void runtime_report(void);
@@ -27,6 +34,7 @@ void runtime_yield(void);
 void runtime_finalize(void *dso);
 uintptr_t runtime_mutex_resolve(const char *name);
 void runtime_mutex_report(void);
+void runtime_mutex_cancel_all(void); /* Android: wakes guest condition waits after a stop */
 uintptr_t runtime_memory_resolve(const char *name);
 void runtime_memory_report(void);
 int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
@@ -39,6 +47,14 @@ void runtime_set_procparam(void *param);
 void **runtime_application_heap_api(void);
 uintptr_t runtime_thread_resolve(const char *name);
 void runtime_thread_report(void);
+void runtime_thread_counts(size_t *created_out, size_t *exited_out, size_t *active_out);
+size_t runtime_thread_dump_summary(char *out, size_t size);
+/* What each guest thread is blocked on, for the headless boot report; begin and end do nothing until tracking is on. */
+void runtime_thread_track_waits(int enabled);
+void runtime_thread_wait_begin(const char *kind, uint64_t object, const void *guest_return);
+void runtime_thread_wait_end(void);
+void runtime_thread_report_waits(const char *prefix, uintptr_t guest_base, uint64_t guest_size);
+void runtime_thread_set_fault_handler(RuntimeGuestFaultHandler handler);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
 int32_t *runtime_errno(void);
@@ -64,6 +80,10 @@ uintptr_t runtime_eventflag_resolve(const char *name);
 void runtime_pad_set_settings(const char *settings_file);
 /* Seeds whether scePadSetVibration reaches the controllers (the Options menu changes it later); the request still succeeds when off. */
 void runtime_pad_set_rumble(int enabled);
+/* Seeds Nintendo Controls (the Options menu changes it later). */
+void runtime_pad_set_nintendo_controls(int enabled);
+/* Headless boots: no controller is opened, so nothing pressed on this machine reaches the game. */
+void runtime_pad_ignore_gamepads(void);
 /* 1 when the slot is Player 1 or has a live gamepad; 0 for a slot the game may drive with AI. */
 int runtime_pad_slot_human(int slot);
 /* The player (0..3) the controller with this SDL instance id drives, -1 when it has none. */
@@ -79,11 +99,21 @@ void runtime_content_report(void);
 typedef struct { const char *name; void *function; } RuntimeExport;
 #define RUNTIME_LOOKUP(table, nid) runtime_lookup(table, sizeof(table)/sizeof(*(table)), nid)
 const char *runtime_symbol(const char *nid);
+/* NID#libScePosix spelled as NID#libkernel (same contracts); other names unchanged. */
+const char *runtime_import_canonical(const char *name, char out[128]);
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid);
 uintptr_t runtime_kernel_resolve(const char *name);
+uintptr_t runtime_equeue_resolve(const char *name);
+void runtime_equeue_report(void);
+void runtime_equeue_cancel_all(void);
 uintptr_t runtime_file_resolve(const char *name);
 uintptr_t runtime_services_resolve(const char *name);
 void runtime_file_report(void);
+void runtime_file_counts(size_t *opens_out, size_t *reads_out, uint64_t *bytes_read_out, size_t *missing_out);
+/* A second read observer, beside Discord's, for boot traces. */
+void runtime_file_set_trace_read_observer(void (*observe)(const char *guest, uint64_t offset, uint64_t size));
+/* Guest reads that failed since start. */
+uint64_t runtime_file_read_failures(void);
 void runtime_file_configure(const char *app0, const char *user);
 int runtime_file_mount(const char *guest, const char *host);
 void runtime_file_unmount(const char *guest);
@@ -127,10 +157,16 @@ void *runtime_low_map(size_t size, int prot);
 void *runtime_stack_acquire(size_t size);
 void runtime_stack_release(void *stack, size_t size);
 #endif
-/* Windows: reserves the PS4 user address range as a placeholder (no-op elsewhere). */
+/* Reserves the PS4 user address range (Windows: as a placeholder). A Linux host whose address space ends below it
+ * (39-bit ARM64 kernels) gets the largest reservable lower part instead; guest mappings above that fail. */
 void runtime_memory_reserve(void);
+/* The largest top in [low, high], low + k * step or high itself, for which fits(top) holds, assuming fits is
+ * monotonic (true up to some top, false above it); 0 when fits(low) is false. */
+uint64_t runtime_user_top_search(uint64_t low, uint64_t high, uint64_t step, int (*fits)(uint64_t top, void *ctx), void *ctx);
 /* Creates the guest memory pool and commits a first page; nonzero when that fails. */
 int runtime_memory_prepare(void);
+/* End of the guest range this host reserved (the PS4 user range end unless the address space is narrower). */
+uint64_t runtime_memory_user_top(void);
 uintptr_t runtime_rtc_resolve(const char *name);
 const char *runtime_file_user_dir(void);
 void runtime_savedata_configure(const char *title);
@@ -147,6 +183,18 @@ int runtime_savedata_isolate(void);
 void runtime_savedata_release(void);
 int runtime_savedata_isolated(void);
 int runtime_savedata_protects(const char *host_path);
+/* Before host_path is opened for writing, truncated, renamed or removed: 1 when it is in a save mounted read-write.
+ * With the journal on, the file's previous content is recorded first, once per mount. */
+int runtime_savedata_before_change(const char *host_path);
+/* The save journal: a mount after a stop mid-save restores the files it changed. Off on desktop. */
+void runtime_savedata_set_journal(int enabled);
+int runtime_savedata_journaling(void);
+/* 1 while a save may be in progress: a save file open for writing, or a read-write mount with recent activity. */
+int runtime_savedata_busy(void);
+/* Save files open for writing, maintained by runtime_file. */
+int runtime_file_save_writes(void);
+/* Puts every save file still open for writing on disk: the save journal commits only after it. */
+void runtime_file_sync_saves(void);
 /* The campaign save last mounted outside the Boss Battle copy: its generation (it changes with the save; 0 before any)
  * and names. The marker is the same generation, lock-free, and 0 while isolated. */
 unsigned runtime_savedata_campaign(char *title, size_t title_size, char *dir, size_t dir_size);
@@ -155,4 +203,6 @@ void runtime_thread_attach_host(const char *name);
 /* Name of a guest thread handle, or NULL when it is not a live thread. */
 const char *runtime_thread_name(void *handle);
 uint64_t runtime_memory_flexible_available(void);
+/* Optional host notification when guest mappings are unmapped or re-protected (FEX JIT invalidation). */
+void runtime_memory_set_code_invalidate(void (*invalidate)(uintptr_t address, uint64_t size));
 #endif

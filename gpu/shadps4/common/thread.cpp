@@ -36,7 +36,7 @@
 #define cpu_set_t cpuset_t
 #endif
 
-#ifdef __ANDROID__
+#ifdef DCP_DUO
 extern "C" void dcp_adpf_add_current_thread(const char* name);
 #endif
 
@@ -199,7 +199,7 @@ void SetCurrentThreadName(const char* name) {
 #elif defined(__NetBSD__)
     pthread_setname_np(pthread_self(), "%s", (void*)name);
 #elif defined(__linux__)
-#ifdef __ANDROID__
+#ifdef DCP_DUO
     // dcp: the GPU threads every frame waits on join the ADPF frame-thread session.
     for (const char* frame_thread : {"shadPS4:GpuCommandProcessor", "dcp:VkRecorder", "dcp:DrawRec", "dcp:present"}) {
         if (!std::strcmp(name, frame_thread)) dcp_adpf_add_current_thread(name);

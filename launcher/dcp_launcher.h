@@ -197,6 +197,8 @@ int dcp_japanese_menu_buttons(const char *settings_file);
 
 /* 1 when the settings file lets the controllers vibrate (controller_rumble; 1 by default and for an invalid value). */
 int dcp_controller_rumble(const char *settings_file);
+/* 1 when the settings file turns Nintendo Controls on (nintendo_controls; 0 by default). The earlier nintendo_controls_p1 to _p4 keys turn it on when any is On and nintendo_controls is absent. */
+int dcp_nintendo_controls(const char *settings_file);
 
 /* 1 when the settings file shows every Gallery picture (unlock_gallery; 0 by default). */
 int dcp_unlock_gallery(const char *settings_file);
@@ -210,6 +212,9 @@ int dcp_ai_companion_cooking(const char *settings_file);
 /* 1 when the player shares Boss Battle results with the community server (share_boss_battle_statistics; 0 by default). */
 int dcp_share_boss_battle_statistics(const char *settings_file);
 
+/* 1 when the player shares anonymous Android device diagnostics (share_device_diagnostics; 0 by default). */
+int dcp_share_device_diagnostics(const char *settings_file);
+
 /* 1 when the player confirmed the current Leaderboards notice and Leaderboard Participation is on; Online play is not
  * checked. */
 int dcp_leaderboards_publish(const char *settings_file);
@@ -220,6 +225,9 @@ unsigned dcp_endgame_unlocks(const char *settings_file);
 
 /* 1 when this player may host Early Story Online (early_story_online; 0 by default; DCP_EARLY_STORY_ONLINE overrides); Online play is not checked. */
 int dcp_early_story_online(const char *settings_file);
+
+/* Where that value comes from: "environment", "persisted" (the file sets it) or "default". */
+const char *dcp_early_story_online_source(const char *settings_file);
 
 /* The Skip Offers the settings file turns on (skip_offers.h bits; none by default). */
 unsigned dcp_skip_offers(const char *settings_file);

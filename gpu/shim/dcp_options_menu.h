@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <iterator>
 #include <span>
@@ -16,28 +17,81 @@
 
 #include "advanced_camera_settings.h"
 #include "dcp_comms.h"
+#include "dcp_controller_labels.h"
 #include "dcp_graphics.h"
 #include "dcp_keys.h"
 #include "dcp_menu_input.h"
 #include "dcp_renderer.h"
 #include "dcp_settings.h"
 #include "dcp_voice.h"
+#include "localization/ui_text.h"
 
 namespace DcpOptions {
 
 inline constexpr int kKey = SDL_SCANCODE_F1;
 inline constexpr char kTitle[] = "OPTIONS";
 
-// The Controls page's Exit Game line: the saved key, and the controller chord while that shortcut is on. Read only.
-inline std::string ExitGameHotkeyText(const std::string& key, bool controller_shortcut) {
-    return controller_shortcut ? key + "  /  L1 + R1 + Options" : key;
+// A Controls page line: the saved key (empty where there is no keyboard) and the controller chord (empty when off).
+inline std::string HotkeyLine(const std::string& key, const std::string& chord) {
+    if (key.empty() || chord.empty()) {
+        return key.empty() ? chord : key;
+    }
+    return key + "  /  " + chord;
 }
 
-inline std::string CommsWheelHotkeyText(const std::string& key, int controller_shortcut) {
+// The Controls page's Exit Game line: the saved key, and the controller chord while that shortcut is on. Read only.
+inline std::string ExitGameHotkeyText(const std::string& key, bool controller_shortcut,
+                                      DcpControllerLabels::Family family) {
+    return HotkeyLine(key, controller_shortcut ? DcpControllerLabels::Shortcut(family, "L1 + R1 + Options") : "");
+}
+
+inline std::string CommsWheelHotkeyText(const std::string& key, int controller_shortcut,
+                                        DcpControllerLabels::Family family) {
     if (controller_shortcut == dcp::comms::kControllerShortcutOff) {
         return key;
     }
-    return key + "  /  " + dcp::comms::ControllerShortcutAt(controller_shortcut).label;
+    return HotkeyLine(key, DcpControllerLabels::Shortcut(family, dcp::comms::ControllerShortcutAt(controller_shortcut).label));
+}
+
+inline std::string OptionsMenuHotkeyText(const std::string& key, DcpControllerLabels::Family family) {
+    return HotkeyLine(key, DcpControllerLabels::Shortcut(family, "L3 + R3"));
+}
+
+// A button's name as the overlays print it: the PlayStation words are translated, the letters and L1/LB are not.
+inline std::string ButtonText(DcpControllerLabels::Family family, DcpControllerLabels::Button button) {
+    return dcp::Tr(DcpControllerLabels::Name(family, button));
+}
+
+// The menu's navigation line; the keyboard keys follow the controller buttons where there is a keyboard.
+inline std::string FooterHints(DcpControllerLabels::Family family, bool keyboard) {
+    using DcpControllerLabels::Button;
+    const std::string left = "\xE2\x80\xB9", right = "\xE2\x80\xBA";
+    const auto keys = [keyboard](const char* text) { return keyboard ? std::string(" / ") + text : std::string(); };
+    return std::string(dcp::Tr(keyboard ? "D-pad / Arrows  Select" : "D-pad  Select")) + "     " + left + " " + right +
+           " / " + ButtonText(family, Button::kSouth) + "  " + dcp::Tr("Change") + "     [" +
+           ButtonText(family, Button::kL1) + "] [" + ButtonText(family, Button::kR1) + "]" + keys("Q E") + "  " +
+           dcp::Tr("Page") + "     " + ButtonText(family, Button::kEast) + keys("Esc") + "  " + dcp::Tr("Back");
+}
+
+// A dialog hint whose translated format names the confirm button, then the cancel button.
+inline std::string ConfirmCancelHint(const char* format, DcpControllerLabels::Family family) {
+    using DcpControllerLabels::Button;
+    const std::string ok = ButtonText(family, Button::kSouth), cancel = ButtonText(family, Button::kEast);
+    char text[256];
+    std::snprintf(text, sizeof(text), dcp::Tr(format), ok.c_str(), cancel.c_str());
+    return text;
+}
+
+// The translated format with one argument: the confirm button, then Enter where there is a keyboard.
+inline std::string ConfirmHint(const char* format, DcpControllerLabels::Family family, bool keyboard) {
+    std::string ok = ButtonText(family, DcpControllerLabels::Button::kSouth);
+    char text[256];
+    if (keyboard) {
+        std::snprintf(text, sizeof(text), dcp::Tr("%s or Enter"), ok.c_str());
+        ok = text;
+    }
+    std::snprintf(text, sizeof(text), dcp::Tr(format), ok.c_str());
+    return text;
 }
 
 enum class Page { Display, Graphics, Gameplay, Trophies, Online, Controls, Cheats };
@@ -92,7 +146,11 @@ constexpr const char* PageName(Page page) {
 constexpr const char* PageNote(Page page) {
     switch (page) {
     case Page::Display:
+#ifdef __ANDROID__
+        return "The Vulkan driver is chosen automatically: Turnip on supported Adreno GPUs, otherwise the system driver.";
+#else
         return "Window size, Monitor and Graphics card are launcher-only: change them before pressing Play.";
+#endif
     case Page::Graphics:
         return "Renderer, render resolution and texture filtering apply after a restart.";
     case Page::Gameplay:
@@ -130,7 +188,9 @@ inline constexpr Choice kRenderers[] = {
     {"vulkan13", "Vulkan 1.3"},
     {"vulkan12", "Vulkan 1.2 (Experimental)"},
     {"vulkan11", "Vulkan 1.1 (Experimental)"},
+#ifndef __ANDROID__
     {"opengl", "OpenGL (Experimental)"},
+#endif
 #ifdef _WIN32
     {"d3d11", "Direct3D 11 (Experimental)"},
 #endif
@@ -213,6 +273,7 @@ enum class Id {
     VoiceLanguage,
     JapaneseMenuButtons,
     ControllerRumble,
+    NintendoControls,
     MouseControls,
     MousePointerMode,
     MouseSensitivity,
@@ -292,6 +353,9 @@ inline constexpr Setting kSettings[] = {
      "Swaps Confirm and Cancel in the menus, as in the Japanese release. Combat controls do not change.", Apply::Restart, kOffOn},
     {Id::ControllerRumble, Page::Controls, "controller_rumble", "Controller Rumble",
      "Off disables controller vibration.", Apply::Live, kOffOn},
+    {Id::NintendoControls, Page::Controls, "nintendo_controls", "Nintendo Controls",
+     "Swaps Cross with Circle and Square with Triangle on every controller. Menu buttons and button pictures are separate settings.",
+     Apply::Live, kOffOn},
     {Id::MouseControls, Page::Controls, "mouse_controls", "Mouse Controls",
      "Enables mouse buttons, wheel and pointer controls during gameplay.", Apply::Live, kOffOn},
     {Id::MousePointerMode, Page::Controls, "mouse_pointer_mode", "Pointer Control Mode",
@@ -398,6 +462,7 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
         return dcp_voice_language_key(dcp_voice_language_resolve(v.voice_language, v.legacy_japanese_npc_voices));
     case Id::JapaneseMenuButtons: return flag(v.japanese_menu_buttons);
     case Id::ControllerRumble: return flag(v.controller_rumble);
+    case Id::NintendoControls: return flag(v.nintendo_controls);
     case Id::MouseControls: return flag(v.mouse_controls);
     case Id::MousePointerMode: return std::string(dcp_pointer_mode_name(v.mouse_pointer_mode.load()));
     case Id::MouseSensitivity: return std::to_string(v.mouse_sensitivity.load());
@@ -424,9 +489,27 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
     return {};
 }
 
-// Whether the running game build supports the setting; the menu shows no row for one it does not.
+// Rows whose backend the platform does not have. Android: no window modes or title bar and no mouse input route.
+constexpr bool OnPlatform(Id id) {
+#ifdef __ANDROID__
+    switch (id) {
+    case Id::DisplayMode:
+    case Id::FrameRateInTitle:
+    case Id::ResolutionInTitle:
+    case Id::MouseControls:
+    case Id::MousePointerMode:
+    case Id::MouseSensitivity: return false;
+    default: return true;
+    }
+#else
+    (void)id;
+    return true;
+#endif
+}
+
+// Whether the platform and the running game build support the setting; the menu shows no row for one they do not.
 inline bool Available(const Setting& setting, const DcpSettings::Values& v) {
-    return setting.feature == 0 || (v.features.load() & setting.feature) != 0;
+    return OnPlatform(setting.id) && (setting.feature == 0 || (v.features.load() & setting.feature) != 0);
 }
 
 // What the video core and the window read each frame. Only called for Live settings.
@@ -445,6 +528,7 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     case Id::FrameCounter: v.show_fps = on; break;
     case Id::MenuSize: v.menu_scale = std::clamp(std::atoi(std::string(value).c_str()), 50, 200); break;
     case Id::ControllerRumble: v.controller_rumble = on; break;
+    case Id::NintendoControls: v.nintendo_controls = on; break;
     case Id::MouseControls: v.mouse_controls = on; break;
     case Id::MousePointerMode: v.mouse_pointer_mode = std::max(dcp_pointer_mode_from_name(std::string(value).c_str()), 0); break;
     case Id::MouseSensitivity: v.mouse_sensitivity = dcp_pointer_sensitivity_normalize(std::atoi(std::string(value).c_str())); break;

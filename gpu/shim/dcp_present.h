@@ -509,9 +509,33 @@ struct Progress {
     std::atomic<std::uint32_t> swapchain_generation{0};
     std::atomic<bool> recreation_pending{false};
     std::atomic<std::uint64_t> frame_wait_ns{0}; ///< the GPU thread waiting for a free presentation frame
+    // Device-lost facts, cached while the device works: nothing is queried from a lost device.
+    std::atomic<std::uint64_t> device_local_bytes{0};
+    std::atomic<std::uint64_t> memory_budget_bytes{0};
+    std::atomic<std::uint64_t> memory_used_bytes{0};
+    std::atomic<std::uint64_t> live_samplers{0};
+    std::atomic<std::uint32_t> sampler_limit{0};
+    std::atomic<bool> device_identity_set{false};
+    char device_identity[224]{};
 };
 
 inline Progress g_progress;
+
+/// Once, when the device is created; read only after device_identity_set.
+inline void SetDeviceIdentity(Progress& progress, const char* identity) {
+    if (progress.device_identity_set.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::snprintf(progress.device_identity, sizeof(progress.device_identity), "%s", identity ? identity : "");
+    progress.device_identity_set.store(true, std::memory_order_release);
+}
+
+/// The scheduler's state at the failed submission.
+struct SubmitSnapshot {
+    std::uint64_t tick = 0;
+    std::uint64_t completed_tick = 0;
+    std::uint32_t pending_operations = 0;
+};
 
 inline constexpr std::int64_t kStallNotableMs = 500;
 inline constexpr std::int64_t kStallSevereMs = 2000;
@@ -826,12 +850,83 @@ inline std::string DescribeDeviceLost(const char* where, const Progress& progres
     return text;
 }
 
-inline void ReportDeviceLost(const char* where) {
+/// The second line: hardware, memory and scheduler facts, so a log kept only from its end still names the device.
+inline std::string DescribeDeviceContext(const Progress& progress, const SubmitSnapshot* submit) {
+    constexpr std::uint64_t kMiB = 1024 * 1024;
+    const bool identity = progress.device_identity_set.load(std::memory_order_acquire) && progress.device_identity[0];
+    std::string text = std::string("GPU device lost context: device ") + (identity ? progress.device_identity : "unknown");
+    char part[256];
+    const auto mib = [&](const char* label, std::uint64_t bytes) {
+        if (bytes == 0) {
+            std::snprintf(part, sizeof(part), "%s unknown", label);
+        } else {
+            std::snprintf(part, sizeof(part), "%s %llu MiB", label, (unsigned long long)(bytes / kMiB));
+        }
+        return std::string(part);
+    };
+    text += "; " + mib("VRAM", progress.device_local_bytes.load()) + ", " + mib("budget", progress.memory_budget_bytes.load()) +
+            ", " + mib("last known use", progress.memory_used_bytes.load());
+    std::snprintf(part, sizeof(part), "; samplers %llu of %u", (unsigned long long)progress.live_samplers.load(),
+                  progress.sampler_limit.load());
+    text += part;
+    if (submit) {
+        std::snprintf(part, sizeof(part), "; submit tick %llu, GPU completed %llu, deferred operations %u",
+                      (unsigned long long)submit->tick, (unsigned long long)submit->completed_tick, submit->pending_operations);
+        text += part;
+    }
+    return text;
+}
+
+/// The presentation frame a failed wait was for, and the draw timeline; ticks are cached values, never read from the
+/// lost device.
+struct FrameSnapshot {
+    std::uint32_t slot = 0;
+    std::uint32_t slots = 0;
+    const char* ready_role = "none";
+    std::uint64_t ready_tick = 0;
+    std::uint64_t ready_completed_tick = 0;
+    std::uint64_t draw_tick = 0;
+    std::uint64_t draw_completed_tick = 0;
+};
+
+/// The third line: which frame slot was waited for and how far each timeline got, so the report tells a hung
+/// submission apart from the place that noticed it.
+inline std::string DescribeFrame(const FrameSnapshot& frame) {
+    char text[256];
+    std::snprintf(text, sizeof(text),
+                  "GPU device lost frame: slot %u of %u, prepared on %s at tick %llu (GPU completed %llu); "
+                  "draw submitted %llu, GPU completed %llu",
+                  frame.slot, frame.slots, frame.ready_role, (unsigned long long)frame.ready_tick,
+                  (unsigned long long)frame.ready_completed_tick, (unsigned long long)frame.draw_tick,
+                  (unsigned long long)frame.draw_completed_tick);
+    return text;
+}
+
+inline void ReportDeviceLost(const char* where, const SubmitSnapshot* submit = nullptr,
+                             const FrameSnapshot* frame = nullptr) {
     static std::atomic<bool> reported{false};
     if (!reported.exchange(true)) {
-        std::printf("%s\n", DescribeDeviceLost(where, g_progress).c_str());
+        std::printf("%s\n%s\n", DescribeDeviceLost(where, g_progress).c_str(),
+                    DescribeDeviceContext(g_progress, submit).c_str());
+        if (frame) {
+            std::printf("%s\n", DescribeFrame(*frame).c_str());
+        }
         std::fflush(stdout);
     }
+}
+
+inline constexpr int kVkTimeout = 2;
+inline constexpr int kVkErrorDeviceLost = -4;
+
+/// Repeats a wait while it times out. Any other result ends it: a lost device never signals again, so waiting on
+/// would spin forever instead of reaching the fatal stop.
+template <typename WaitOnce>
+int WaitForGpu(WaitOnce&& wait_once) {
+    int result;
+    do {
+        result = wait_once();
+    } while (result == kVkTimeout);
+    return result;
 }
 
 /// Linux session facts that change presentation; values that look like paths are not shown.
@@ -854,6 +949,107 @@ std::string DescribeSession(bool gamescope, GetEnv get_env) {
         text += std::string(", ") + name + "=" + (hidden ? "(set)" : value);
     }
     return text;
+}
+
+/// Vulkan VkSurfaceTransformFlagBitsKHR values for plain quarter-turn rotations.
+inline constexpr std::uint32_t kTransformIdentity = 0x1;
+inline constexpr std::uint32_t kTransformRotate90 = 0x2;
+inline constexpr std::uint32_t kTransformRotate180 = 0x4;
+inline constexpr std::uint32_t kTransformRotate270 = 0x8;
+
+inline constexpr bool IsPlainRotation(std::uint32_t transform) noexcept {
+    return transform == kTransformIdentity || transform == kTransformRotate90 ||
+           transform == kTransformRotate180 || transform == kTransformRotate270;
+}
+
+inline constexpr bool TransformSwapsAxes(std::uint32_t transform) noexcept {
+    return transform == kTransformRotate90 || transform == kTransformRotate270;
+}
+
+/// On Android, match currentTransform so SurfaceFlinger does not report VK_SUBOPTIMAL_KHR every
+/// frame; on desktop, prefer identity when supported.
+inline constexpr std::uint32_t ChoosePreTransform(std::uint32_t current, std::uint32_t supported,
+                                                  bool prefer_current_rotation) noexcept {
+    if (prefer_current_rotation && IsPlainRotation(current) && (supported & current) != 0) {
+        return current;
+    }
+    return (supported & kTransformIdentity) != 0 ? kTransformIdentity : current;
+}
+
+/// Swapchain image extent for a display-oriented surface extent and chosen preTransform.
+inline constexpr Size SwapchainImageSize(Size display_extent, std::uint32_t pre_transform) noexcept {
+    return TransformSwapsAxes(pre_transform) ? Size{display_extent.height, display_extent.width}
+                                             : display_extent;
+}
+
+/// Maps a display-oriented destination rectangle into a swapchain image pre-rotated by `pre_transform`.
+inline constexpr Region OrientRegion(Region r, Size display_extent,
+                                     std::uint32_t pre_transform) noexcept {
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return {static_cast<std::int32_t>(display_extent.height) - r.y -
+                    static_cast<std::int32_t>(r.height),
+                r.x, r.height, r.width};
+    case kTransformRotate180:
+        return {static_cast<std::int32_t>(display_extent.width) - r.x -
+                    static_cast<std::int32_t>(r.width),
+                static_cast<std::int32_t>(display_extent.height) - r.y -
+                    static_cast<std::int32_t>(r.height),
+                r.width, r.height};
+    case kTransformRotate270:
+        return {r.y,
+                static_cast<std::int32_t>(display_extent.width) - r.x -
+                    static_cast<std::int32_t>(r.width),
+                r.height, r.width};
+    default:
+        return r;
+    }
+}
+
+struct PointF {
+    float x, y;
+};
+
+/// The point of a display-oriented picture in a swapchain image pre-rotated by `pre_transform` (as OrientRegion).
+inline constexpr PointF OrientPoint(PointF p, Size display_extent, std::uint32_t pre_transform) noexcept {
+    const float w = static_cast<float>(display_extent.width), h = static_cast<float>(display_extent.height);
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return {h - p.y, p.x};
+    case kTransformRotate180:
+        return {w - p.x, h - p.y};
+    case kTransformRotate270:
+        return {p.y, w - p.x};
+    default:
+        return p;
+    }
+}
+
+/// Rotation mode index passed to the pre-rotated present shader (0=id, 1=90, 2=180, 3=270).
+inline constexpr std::uint32_t PreRotateMode(std::uint32_t pre_transform) noexcept {
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return 1u;
+    case kTransformRotate180:
+        return 2u;
+    case kTransformRotate270:
+        return 3u;
+    default:
+        return 0u;
+    }
+}
+
+/// On Android, VK_SUBOPTIMAL_KHR only requires recreation when the surface size or orientation changed.
+inline constexpr bool SuboptimalNeedsRecreate(std::uint32_t current_w, std::uint32_t current_h,
+                                              std::uint32_t current_transform,
+                                              Size display_extent,
+                                              std::uint32_t active_transform) noexcept {
+    const bool extent_changed =
+        current_w != UINT32_MAX &&
+        (current_w != display_extent.width || current_h != display_extent.height);
+    const bool transform_changed =
+        IsPlainRotation(current_transform) && current_transform != active_transform;
+    return extent_changed || transform_changed;
 }
 
 } // namespace DcpPresent

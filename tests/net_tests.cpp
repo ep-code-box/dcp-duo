@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <chrono>
@@ -449,6 +450,10 @@ void TestOnlineVersion() {
     CHECK(platform_name(false, "Valve", "Jupiter") == "Steam Deck" && platform_name(false, "Valve", "Galileo") == "Steam Deck");
     CHECK(platform_name(false, "", "") == "Linux" && platform_name(false, "Valve", "Steam Machine") == "Linux");
     CHECK(platform_name(false, "LENOVO", "Jupiter") == "Linux" && platform_name(false, "valve", "jupiter") == "Linux");
+    // The Android package reports the lobby's Android category.
+    CHECK(ReadSource("src/net/online_version.cpp").find("static const std::string platform = \"Android\";") !=
+          std::string::npos);
+    CHECK(ReadSource("server/lobby/src/metrics.js").find("'Android'") != std::string::npos);
 #ifdef _WIN32
     CHECK(host_platform() == "Windows");
 #else
@@ -460,6 +465,9 @@ void TestOnlineVersion() {
     const size_t end = cmake.find_first_of(" )", at + 9);
     const std::string version = at == std::string::npos ? std::string() : cmake.substr(at + 9, end - at - 9);
     CHECK(!version.empty() && port_version() == version);
+    // The lobby shows only this form as a version (server/lobby/src/metrics.js, reportedVersion).
+    CHECK(std::regex_match(port_version(), std::regex(R"(\d{1,3}\.\d{1,3}\.\d{1,3})")));
+    CHECK(ReadSource("server/lobby/src/metrics.js").find(R"(/^\d{1,3}\.\d{1,3}\.\d{1,3}$/)") != std::string::npos);
     CHECK(system_type_text("Windows", port_version()) == "Windows \xC2\xB7 v" + version);
     CHECK(system_type_text("Linux", "0.8.0") == "Linux \xC2\xB7 v0.8.0");
     CHECK(system_type_text("Steam Deck", "0.8.0") == "Steam Deck \xC2\xB7 v0.8.0");
@@ -1108,6 +1116,14 @@ void TestSystemCaBundle() {
     const size_t bundle = posix.find("SSL_CTX_load_verify_locations(context, bundle.c_str(), nullptr);");
     CHECK(defaults != std::string::npos && bundle != std::string::npos && defaults < bundle &&
           posix.find("SSL_VERIFY_PEER") != std::string::npos && posix.find("SSL_set1_host") != std::string::npos);
+    // Android has no bundle: its per-certificate system directory, the updatable Conscrypt one first.
+    CHECK(system_ca_directory(only({})).empty());
+    CHECK(system_ca_directory(only({"/system/etc/security/cacerts"})) == "/system/etc/security/cacerts");
+    CHECK(system_ca_directory(only({"/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts"})) ==
+          "/apex/com.android.conscrypt/cacerts");
+    const size_t directory = posix.find("LoadCaDirectory(context, system_ca_directory(");
+    CHECK(directory != std::string::npos && bundle < directory && directory < posix.find("SSL_VERIFY_PEER") &&
+          posix.find("SSL_CTX_load_verify_file(context, path.c_str())") != std::string::npos);
 }
 
 // Linux runs the same online, build and patch code as Windows: no host guard in it, the same sources in the game on
@@ -2037,7 +2053,7 @@ void TestLobbyRelay(const fs::path& base) {
 void TestLinuxParity() {
     for (const char* file :
          {"src/runtime_online.cpp", "src/runtime_matching2.cpp", "src/runtime_rudp.cpp", "src/runtime_cheats.cpp",
-          "src/skip_offers.c", "src/system_type_hook.c", "src/lzcnt_compat.c", "src/isa_emulate.c",
+          "src/skip_offers.c", "src/system_type_hook.c", "src/lzcnt_compat.c",
           "src/net/lobby_link.cpp", "src/net/relay_frame.cpp", "src/net/connection_test.cpp", "src/net/online_config.cpp", "src/net/identity.cpp",
           "src/net/websocket.cpp", "launcher/online_client.cpp", "launcher/online_page.cpp", "launcher/online_view.cpp",
           "launcher/online_settings.cpp", "launcher/text_languages.cpp", "launcher/game_profile.cpp",
@@ -2046,6 +2062,24 @@ void TestLinuxParity() {
         const bool guarded = source.find("_WIN32") != std::string::npos || source.find("__linux__") != std::string::npos;
         if (source.empty() || guarded) std::printf("not shared by Linux and Windows: %s\n", file);
         CHECK(!source.empty() && !guarded);
+    }
+    // The emulator is shared; only the host machine query differs: IsWow64Process2 on Windows, uname elsewhere.
+    {
+        const std::string isa = ReadSource("src/isa_emulate.c");
+        const size_t query = isa.find("void isa_native_machine(");
+        const size_t query_end = isa.find("\n}\n", query);
+        std::string shared = isa;
+        if (query != std::string::npos && query_end != std::string::npos) shared.erase(query, query_end - query);
+        const size_t names = shared.find("#ifdef _WIN32\nstatic const char *pe_machine_name(");
+        const size_t names_end = names == std::string::npos ? names : shared.find("#endif\n", names);
+        if (names_end != std::string::npos) shared.erase(names, names_end + 7 - names);
+        const std::string includes = "#ifdef _WIN32\n#include <windows.h>\n#else\n#include <sys/utsname.h>\n#endif\n";
+        const size_t include_at = shared.find(includes);
+        if (include_at != std::string::npos) shared.erase(include_at, includes.size());
+        const std::string machine = query == std::string::npos ? std::string() : isa.substr(query, query_end - query);
+        CHECK(query != std::string::npos && query_end != std::string::npos && names_end != std::string::npos && include_at != std::string::npos);
+        CHECK(machine.find("IsWow64Process2") != std::string::npos && machine.find("#else\n    struct utsname host;") != std::string::npos);
+        CHECK(shared.find("_WIN32") == std::string::npos && shared.find("__linux__") == std::string::npos);
     }
 
     for (const char* file : {"src/net/relay_frame.h", "src/net/relay_frame.cpp", "src/net/lobby_link.h", "src/net/lobby_link.cpp",

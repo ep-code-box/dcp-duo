@@ -20,7 +20,7 @@
 #include "video_core/renderer_vulkan/vk_compat_device.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
-#ifdef __ANDROID__
+#ifdef DCP_DUO
 extern "C" PFN_vkGetInstanceProcAddr dcp_android_vk_gipa(void);
 #endif
 
@@ -40,7 +40,7 @@ public:
     }
 
     bool OpenLoader() override {
-#ifdef __ANDROID__
+#ifdef DCP_DUO
         return dcp_android_vk_gipa() != nullptr;
 #endif
         if (!g_loader || !g_loader->success()) {
@@ -50,7 +50,7 @@ public:
     }
 
     bool LoadEntryPoints() override {
-#ifdef __ANDROID__
+#ifdef DCP_DUO
         const auto get_proc = dcp_android_vk_gipa();
 #else
         const auto get_proc = g_loader->getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");

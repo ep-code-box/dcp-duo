@@ -35,7 +35,13 @@ public:
     void RequestRecreation();
 
     /// The surface can hold a swapchain (a minimized window on Windows has a 0x0 surface).
-    bool SurfaceHasArea();
+    bool SurfaceHasArea() const;
+
+    /// The window replaced or destroyed the surface this swapchain uses (Android).
+    bool SurfaceReplaced() const;
+
+    /// Destroys the swapchain and its surface; the next Create binds the window's current one.
+    void ReleaseSurface();
 
     /// Acquires the next image in the swapchain.
     bool AcquireNextImage();
@@ -87,6 +93,15 @@ public:
         return extent;
     }
 
+    /// Upright display-oriented extent (differs from GetExtent() on 90/270 Android pre-rotation).
+    vk::Extent2D GetDisplayExtent() const {
+        return display_extent.width && display_extent.height ? display_extent : extent;
+    }
+
+    vk::SurfaceTransformFlagBitsKHR GetTransform() const {
+        return transform;
+    }
+
     bool NeedsRecreation() const {
         return health.NeedsRecreation();
     }
@@ -116,6 +131,9 @@ public:
 private:
     /// Selects the best available swapchain image format
     void FindPresentFormat();
+
+    /// False while the window has no surface.
+    bool BindSurface();
 
     /// Selects the best available present mode
     void FindPresentMode();
@@ -149,13 +167,17 @@ private:
     const Frontend::WindowSDL& window;
     vk::SwapchainKHR swapchain{};
     vk::SurfaceKHR surface{};
-    void* surface_window{}; ///< Android: the ANativeWindow `surface` was made from
+#ifdef DCP_DUO
+    u32 present_id{};
+#endif
+    uintptr_t surface_generation = 0;
     const bool gamescope; ///< Gamescope session: low-latency image count
     vk::SurfaceFormatKHR surface_format;
     vk::Format view_format;
     vk::PresentModeKHR present_mode;
     bool vsync = true; ///< the setting present_mode was chosen for
     vk::Extent2D extent;
+    vk::Extent2D display_extent;
     vk::SurfaceTransformFlagBitsKHR transform;
     vk::CompositeAlphaFlagBitsKHR composite_alpha;
     std::vector<vk::Image> images;
@@ -171,7 +193,6 @@ private:
     bool logged_modes = false;
     std::string logged_images;
     u32 image_index = 0;
-    u32 present_id = 0; // dcp: VK_GOOGLE_display_timing
     u32 frame_index = 0;
     u32 generation = 0; ///< swapchains created so far, for diagnostics
     DcpPresent::SwapchainHealth health;
