@@ -319,7 +319,7 @@ static void ObserveLocalUnit(uint64_t unit) {
     if (!Plausible(unit)) return;
     const int slot = Read<int32_t>(unit + kUnitSlotOffset);
     if (slot < 0 || slot >= kPlayers) return;
-#ifdef DCP_DUO
+#ifdef DCP_DASH
     if (slot == character_highlight_local_slot(0)) {
         dungeon_objects_observe_unit(unit);
         dungeon_assist_tick(unit, slot);

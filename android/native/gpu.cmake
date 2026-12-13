@@ -66,6 +66,18 @@ target_compile_definitions(dcpgpu_android PRIVATE BOOST_ASIO_STANDALONE NDEBUG I
 target_compile_options(dcpgpu_android PRIVATE -O2 -fno-omit-frame-pointer -Wno-deprecated-declarations
     -Wno-missing-field-initializers "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${root}/=>")
 target_link_libraries(dcpgpu_android PRIVATE sirit miniz)
+# dcp: the Duo's bottom-screen dashboard (gpu/shim/dcp_dash.cpp, android/dash_gles.c, the Java DashPresentation)
+# and the dungeon helpers it shows. FreeType draws the game's Korean font and the system's Noto Sans CJK.
+target_sources(dcpgpu_android PRIVATE ${gpu}/third_party/imgui/misc/freetype/imgui_freetype.cpp)
+target_include_directories(dcpgpu_android PRIVATE ${gpu}/third_party/imgui/misc/freetype)
+target_compile_definitions(dcpgpu_android PRIVATE DCP_DASH=1 DCP_IMGUI_FREETYPE)
+# Boost.Asio 1.83 (the macOS build's prefix) uses std::make_exception_ptr without <exception>, which NDK r30's libc++ no
+# longer includes for it.
+target_compile_options(dcpgpu_android PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include exception>")
+target_link_libraries(dcpgpu_android PRIVATE freetype)
+target_sources(dcp_android PRIVATE ${root}/src/dungeon_objects.c ${root}/src/dungeon_assist.c ${root}/android/dash_gles.c)
+target_compile_definitions(dcp_android PRIVATE DCP_DASH=1)
+target_include_directories(dcp_android PRIVATE ${gpu}/third_party/imgui/misc/freetype)
 
 # One VideoOut port state: the video core's. runtime_videoout.c is the build without it.
 get_target_property(dcp_android_sources dcp_android SOURCES)

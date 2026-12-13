@@ -19,7 +19,7 @@ class Instance;
 
 namespace DcpOverlay {
 
-#ifdef DCP_DUO
+#ifdef DCP_DASH
 enum class DashMenu { None, Options, Cheats, Close, Up, Down, Left, Right, Confirm, Previous, Next };
 void RequestDashMenu(DashMenu action);
 DashMenu CurrentDashMenu();

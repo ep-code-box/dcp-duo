@@ -66,6 +66,9 @@
 #include "launcher_quit.h"
 #include "launcher_renderer.h"
 #include "localization/ui_text.h"
+#if defined(__ANDROID__) && defined(DCP_DASH)
+#include "imgui_freetype.h"
+#endif
 #include "options.h"
 #include "package_browser.h"
 #include "page_icons.h"
@@ -369,8 +372,28 @@ trg::Fonts LauncherFonts(float size) {
         std::error_code ec;
         return std::filesystem::exists(path, ec) ? atlas->AddFontFromFileTTF(path, size) : nullptr;
     };
+#ifdef DCP_DASH
+    // dcp: FreeType, so the system's CID-keyed Noto Sans CJK can be read for Hangul (see dcp_overlay.cpp).
+    atlas->SetFontLoader(ImGuiFreeType::GetFontLoader());
+#endif
     fonts.regular = add("/system/fonts/Roboto-Regular.ttf");
+#ifdef DCP_DASH
+    // dcp: Hangul for the Korean launcher, merged into each face; glyphs are drawn on demand.
+    const auto add_hangul = [&] {
+        std::error_code ec;
+        const char* path = "/system/fonts/NotoSansCJK-Regular.ttc";
+        if (!std::filesystem::exists(path, ec)) return;
+        ImFontConfig config;
+        config.MergeMode = true;
+        config.FontNo = 1; // the collection's KR face
+        atlas->AddFontFromFileTTF(path, size, &config);
+    };
+    if (fonts.regular) add_hangul();
+#endif
     fonts.bold = add("/system/fonts/Roboto-Bold.ttf");
+#ifdef DCP_DASH
+    if (fonts.bold) add_hangul();
+#endif
     if (!fonts.regular) fonts.regular = atlas->AddFontDefault();
     return fonts;
 #else

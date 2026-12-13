@@ -90,6 +90,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private File statsFile;
     private long statsWrittenAt;
     private SurfaceView surface;
+    /** dcp: the Duo's bottom-screen dashboard, shown while the game runs. */
+    private dev.dcpsrc.android.DashHost dash;
     private SafeArea safeArea = new SafeArea(0, 0, 0, 0);
     private TextView report;
     private ScrollView reportScroll;
@@ -610,6 +612,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         foreground = true;
         if (booting) writeStats(SystemClock.elapsedRealtime());
         if (!ready) return;
+        if (dash == null) dash = new dev.dcpsrc.android.DashHost(this);
+        dash.resume();
         touch.language(AndroidText.of(game));
         NativeBridge.nativeGameSurfaceVisible(true);
         boolean focus = audio == null
@@ -637,6 +641,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onStop() {
         if (ready) NativeBridge.nativeGameBackground(true);
+        if (dash != null) dash.stop();
         super.onStop();
     }
 
@@ -675,6 +680,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(watch);
+        if (dash != null) dash.stop();
         handler.removeCallbacks(textPoll);
         handler.removeCallbacks(rumblePoll);
         rumble.stop();

@@ -506,7 +506,7 @@ static void sample_host(int slot, PadData *d) {
     if (slot==0) {
         merge_mouse(d,&mouse);
         merge_touchscreen(d,&screen);
-#ifdef DCP_DUO
+#ifdef DCP_DASH
         /* Dungeon Auto Open: a resting finger, then the touchpad click, while the pointer sits on the object. */
         /* The player's own pointer work (L1/R1, the touch surface, the right stick) comes first: Auto Open steps back. */
         if ((d->buttons&(BTN_L1|BTN_R1|BTN_TOUCHPAD)) || d->touch_count || abs(d->right_x-128)>48 || abs(d->right_y-128)>48)

@@ -33,7 +33,20 @@ void DcpDashGlRender(ImDrawData* data);
 
 namespace {
 
-constexpr const char* kDashDir = "/sdcard/Android/data/dev.dcpsrc.android/files/dash_cache/";
+// files/dash_cache of whichever package runs this (the Box64 app or the FEX one), from the process name.
+std::string DashDirPath() {
+    std::string name;
+    if (FILE* f = std::fopen("/proc/self/cmdline", "rb")) {
+        char buf[256] = {};
+        const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        name.assign(buf, strnlen(buf, n));
+    }
+    if (const size_t colon = name.find(':'); colon != std::string::npos) name.resize(colon);
+    if (name.empty()) name = "dev.dcpsrc.android";
+    return "/sdcard/Android/data/" + name + "/files/dash_cache/";
+}
+const std::string kDashDir = DashDirPath();
 
 ImGuiContext* context = nullptr;
 struct RuneRecord { std::string name, effect; };
@@ -50,7 +63,7 @@ DcpDashViewport manual_view;
 struct { bool active; float scale, x, y, dx, dy; } pinch;
 
 void LoadItemNames() {
-    const std::string path = std::string(kDashDir) + "text/ItemList_KR.txt";
+    const std::string path = kDashDir + "text/ItemList_KR.txt";
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
         std::printf("Dash: %s missing\n", path.c_str());
@@ -69,7 +82,7 @@ void LoadItemNames() {
 }
 
 void LoadRuneRecords() {
-    const std::string path = std::string(kDashDir) + "text/RuneWords.tsv";
+    const std::string path = kDashDir + "text/RuneWords.tsv";
     FILE* file = std::fopen(path.c_str(), "rb");
     if (!file) return;
     char line[1024];
@@ -591,6 +604,7 @@ void MenuTab() {
         ImGui::EndDisabled();
         ImGui::TextDisabled("온라인 방에서는 치트를 사용할 수 없습니다.");
         ImGui::Spacing();
+#ifdef DCP_DUO
         auto& graphics = DcpSettings::Get();
         const bool adaptive = graphics.adaptive_smaa.load();
         if (GameButton(adaptive ? "SMAA 자동 조절 켜짐" : "SMAA 자동 조절 꺼짐", ImVec2(410, 68)))
@@ -601,6 +615,7 @@ void MenuTab() {
             graphics.smaa_suspended ? "프레임 저하로 윤곽선 보정을 잠시 쉬고 있습니다." :
             "자동 조절을 켜면 프레임이 떨어질 때만 윤곽선 보정을 잠시 끕니다.");
         ImGui::PopFont();
+#endif
         return;
     }
     if (options) {
@@ -890,7 +905,7 @@ extern "C" int dcp_dash_init() {
     io.IniFilename = nullptr;
     io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
     // The game's own Korean face first, Noto Sans CJK KR behind it for the glyphs it lacks.
-    const std::string game_font = std::string(kDashDir) + "fonts/game_kr.otf";
+    const std::string game_font = kDashDir + "fonts/game_kr.otf";
     ImFontConfig config;
     bool font = io.Fonts->AddFontFromFileTTF(game_font.c_str(), 32.0f, &config) != nullptr;
     ImFontConfig fallback;

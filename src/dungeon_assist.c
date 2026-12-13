@@ -79,7 +79,7 @@ static uint64_t call_virtual(uint64_t object, uint32_t slot) {
     const uint64_t vtable = ptr(object);
     const uint64_t function = vtable ? u64(vtable + slot) : 0;
     if (!function || function < image) return 0;
-    return ((Getter)(uintptr_t)function)(object);
+    return GUEST_CALL(uint64_t, (Getter)(uintptr_t)function, object);
 }
 
 static int bytes_at(uint64_t offset, const uint8_t *bytes, size_t count) {
@@ -318,7 +318,7 @@ static int rune_tick(uint64_t unit, int slot, unsigned tick) {
             preview_rune = pick.rune;
             preview_window = window;
             preview_until = tick + 120;
-            ((RunestoneOn)(uintptr_t)(image + FN_RUNESTONE_ON))(party, pick.source, player, pick.rune, flag);
+            GUEST_CALL(void, (RunestoneOn)(uintptr_t)(image + FN_RUNESTONE_ON), party, pick.source, player, pick.rune, flag);
             printf("Dungeon Assist: rune word %d step %d sent %c source %d for player %d\n",
                    word, s.count + 1, 'A' + pick.rune, pick.source, player);
             atomic_store(&status_code, STATUS_RUNES);
@@ -430,7 +430,7 @@ static int pointer_of(uint64_t world, int slot, Pointer *p) {
 static void pointer_map(const Pointer *p, float x, float y, float out[2]) {
     float in[2] = {x, y};
     out[0] = out[1] = 0.0f;
-    ((ScreenToWorld)(uintptr_t)(image + FN_SCREEN_TO_WORLD))((uint64_t)(uintptr_t)out, p->layer_a, p->layer_b,
+    (void)GUEST_CALL(uint64_t, (ScreenToWorld)(uintptr_t)(image + FN_SCREEN_TO_WORLD), (uint64_t)(uintptr_t)out, p->layer_a, p->layer_b,
                                                               (uint64_t)(uintptr_t)in);
 }
 
@@ -459,7 +459,7 @@ static void object_target(const Pointer *p, uint64_t object, int kind, float *tx
         int layer = *(const uint8_t *)(uintptr_t)(object + 0x24c) + 1;
         if (layer <= 0x2a) layer += p->layer_a - LAYER_A;
         float out[2];
-        ((ScreenToWorld)(uintptr_t)(image + FN_SCREEN_TO_WORLD))((uint64_t)(uintptr_t)out, p->layer_a, layer,
+        (void)GUEST_CALL(uint64_t, (ScreenToWorld)(uintptr_t)(image + FN_SCREEN_TO_WORLD), (uint64_t)(uintptr_t)out, p->layer_a, layer,
                                                               (uint64_t)(uintptr_t)in);
         *tx = out[0]; *ty = out[1];
         return;
@@ -469,7 +469,7 @@ static void object_target(const Pointer *p, uint64_t object, int kind, float *tx
     int16_t layer;
     memcpy(&layer, (const void *)(uintptr_t)(object + ACTOR_LAYER), sizeof(layer));
     float out[2];
-    ((ScreenToWorld)(uintptr_t)(image + FN_SCREEN_TO_WORLD))((uint64_t)(uintptr_t)out, p->layer_a, layer,
+    (void)GUEST_CALL(uint64_t, (ScreenToWorld)(uintptr_t)(image + FN_SCREEN_TO_WORLD), (uint64_t)(uintptr_t)out, p->layer_a, layer,
                                                           (uint64_t)(uintptr_t)in);
     *tx = out[0];
     *ty = out[1];

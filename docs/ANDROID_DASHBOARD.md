@@ -526,3 +526,22 @@ DCP_RUNE_UI=~/dcp-dash-work/apk android/build-apk.sh
   `other/FOTK-YDParansaeM.OTF`). APK의 `assets/dashboard/cache/`에 들어가고, 앱이 새로 설치될 때마다 한 번
   `files/dash_cache/`에 풀어 놓는다(`DashPresentation.unpackCache`, 표시 파일 `.apk_cache`).
 - 단계마다 결과가 있으면 건너뛴다. 처음부터 다시 하려면 작업 폴더를 지운다.
+
+## FEX 판(원본 v2.0.0 앱)에 하단 화면 붙이기 (2026-12-13)
+
+원본 v2.0.0 안드로이드 앱(FEXCore, `io.github.dragonscrownpropc`)에 듀오 하단 화면과 던전 보조, 한글 런처를 얹었다.
+Box64 앱(`dev.dcpsrc.android`)은 그대로 둔다.
+
+- **맥에서 빌드**: `tools/build-android.sh [Debug|Release]`. 원본의 `tools/build-android.ps1 -Fex -Gpu`와 같은 단계를
+  이 맥에 있는 것으로 한다. NDK r30과 FEX는 `build/android`, 헤더와 OpenSSL은 `../dcp-android-deps/prefix`,
+  Gradle 8.9는 처음 한 번 받아 `build/android/gradle-8.9`에 둔다. 결과는 `build/android/apk/dcp-android-<config>.apk`.
+- **드라이버**: 듀오(Adreno 722)는 원본이 넣는 Turnip 26.3.1로는 화면이 세로줄로 깨진다. Box64 앱과 같은
+  `Turnip_Duo_v5.1`(Mesa 26.99.99)을 원본 패키지 형식(zip + `turnip-driver.txt`)으로 묶어 넣는다
+  (`DCP_TURNIP_ASSETS`, 기본 `~/Code/dcp-android-upstream/duo-turnip/assets`).
+- **`DCP_DASH`**: 프런트엔드와 상관없는 듀오 기능(하단 화면 메뉴 요청, 던전 보조, 한글 메뉴 글꼴)의 컴파일 조건.
+  Box64 빌드(`DCP_DUO`)도 함께 켠다. 적응형 SMAA, ADPF, 5초 성능 줄은 Box64 판 전용(`DCP_DUO`)으로 남는다.
+- **게임 함수 호출**: 던전 보조가 게임 함수를 부를 때 `GUEST_CALL`을 쓴다. FEX에서는 번역기를 거쳐야 한다.
+- **하단 화면**: `GameActivity`(게임 엔진과 같은 `:native` 프로세스)가 `DashHost`로 `DashPresentation`을 띄운다.
+  그림 파일 위치는 실행 중인 패키지 이름에서 정한다(`/sdcard/Android/data/<패키지>/files/dash_cache`).
+- **한글 런처**: `launcher/localization/ko_ui_text.cpp`에 런처 문장 1,601개를 더했다. 메뉴·자막을 한국어로 고르면
+  런처도 한국어가 된다. 한글은 시스템의 Noto Sans CJK(KR)를 FreeType으로 Roboto에 합쳐 그린다.

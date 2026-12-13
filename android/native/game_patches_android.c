@@ -29,6 +29,9 @@
 #include "boss_battle_online.h"
 #include "boss_battle_text.h"
 #include "character_highlight.h"
+#ifdef DCP_DASH
+#include "dungeon_objects.h"
+#endif
 #include "combat_hooks.h"
 #include "comms_bridge.h"
 #include "comms_session.h"
@@ -635,6 +638,9 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
         if (plan->region_bytes[DCP_PATCH_VOICE])
             voice_located = dcp_resolve_voice_language(&build, &view, &voice_sites, voice_failure, sizeof(voice_failure));
         if (known) cooking_failure = ai_cooking_locate(image, size, plan->build_key, &cooking_sites);
+#ifdef DCP_DASH
+        dungeon_objects_set_image(image, size);
+#endif
     }
 
     if (plan->render_resolution || plan->aspect_ratio) apply_resolution(plan, &build, image, size, out);

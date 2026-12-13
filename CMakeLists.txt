@@ -5,7 +5,7 @@ set(DCP_PORT_VERSION "${PROJECT_VERSION}")
 # The experimental Android package (android/) builds only its native library from this tree.
 option(DCP_DUO "Build the SDL/Box64 dual-screen Android frontend" OFF)
 if (DCP_DUO)
-    add_compile_definitions(DCP_DUO=1)
+    add_compile_definitions(DCP_DUO=1 DCP_DASH=1)
 elseif (ANDROID)
     add_subdirectory(android/native)
     return()

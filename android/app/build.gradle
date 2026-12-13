@@ -137,6 +137,12 @@ android {
             assets.srcDirs += [generatedAssets.get().asFile]
             if (adrenotoolsHooks) jniLibs.srcDirs += [adrenotoolsHooks]
             if (turnipAssets) assets.srcDirs += [turnipAssets]
+            // dcp: the Duo's bottom-screen dashboard, shared with the Box64 app (android/java), and its pictures.
+            java.srcDirs += [new File(repoRoot, 'android/java')]
+            java.exclude '**/DcpActivity.java'
+            if (prop('dcp.dashAssets', '')) assets.srcDirs += [prop('dcp.dashAssets', '')]
+            // dcp: the resources with the launcher icon made from the game's own icon0.png (tools/build-android.sh).
+            if (prop('dcp.iconRes', '')) res.srcDirs = [prop('dcp.iconRes', '')]
         }
     }
 

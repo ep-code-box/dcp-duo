@@ -89,7 +89,7 @@ constexpr SDL_Keymod kBossBattleQuitModifiers = SDL_KMOD_ALT | SDL_KMOD_CTRL | S
 // menu received is released. Only one of them is ever open.
 std::atomic<bool> cheat_open{false};
 std::atomic<bool> options_open{false};
-#ifdef DCP_DUO
+#ifdef DCP_DASH
 std::atomic<DashMenu> dash_menu{DashMenu::None};
 #endif
 dcp::menu::CloseGate menu_close;
@@ -839,7 +839,7 @@ void CreateImGuiContext() {
     font_config.FontDataOwnedByAtlas = false;
     io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(dcp_font_ttf),
                                    int(dcp_font_ttf_end - dcp_font_ttf), 18.0f, &font_config);
-#ifdef DCP_DUO
+#ifdef DCP_DASH
     // dcp: Hangul for the Korean menus, from the system's Noto Sans CJK (a collection: JP, KR, SC, TC, HK; 1 is KR).
     if (dcp::localization::KoreanSelected()) {
         ImFontConfig korean_config;
@@ -1221,7 +1221,7 @@ void ShowNotice(const std::string& text) {
     SetNotice(text);
 }
 
-#ifdef DCP_DUO
+#ifdef DCP_DASH
 void RequestDashMenu(DashMenu action) {
     dash_menu.store(action);
 }
@@ -1255,7 +1255,7 @@ static void ApplyDashMenu(ImGuiIO& io) {
 #endif
 
 bool Visible() {
-#ifdef DCP_DUO
+#ifdef DCP_DASH
     if (initialized && dash_menu.load() != DashMenu::None) return true;
 #endif
     const auto& s = DcpSettings::Get();
@@ -1388,7 +1388,7 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     DcpCommsWheel::PrepareTextures();
     DcpTrophyOverlay::PrepareTextures();
     new_frame();
-#ifdef DCP_DUO
+#ifdef DCP_DASH
     ApplyDashMenu(io);
 #endif
     ImGui::NewFrame();
