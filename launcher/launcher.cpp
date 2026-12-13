@@ -1099,7 +1099,12 @@ private:
         };
         c.branding.background = LauncherHeader([this](int width, int height) { return HeaderArtTexture(width, height); },
                                                header_art_aspect_);
+#if defined(__ANDROID__) && defined(DCP_DASH)
+        // Duo build: one footer button cut on a diagonal, the original author's sponsor page and the Duo port's blog.
+        c.sponsor = {"Sponsor the original", kSponsorUrl, sponsor_icon_, "Duo port blog", "https://ep7oy.tistory.com"};
+#else
         c.sponsor = {"Sponsor on GitHub", kSponsorUrl, sponsor_icon_};
+#endif
         c.note = "Save keeps the launcher settings. Play saves them and starts the game.";
         for (const PageId page : kPageOrder) {
             c.pages.push_back(MakePage(page));

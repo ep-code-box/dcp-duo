@@ -249,6 +249,8 @@ PC PORT   ·\s\s\s	PC 포트   ·\s\s\s
 ANDROID PORT   ·\s\s\s	안드로이드 포트   ·\s\s\s
 BY SAULOB	제작 SAULOB
 Sponsor on GitHub	GitHub에서 후원
+Sponsor the original	원작자 후원
+Duo port blog	듀오판 블로그
 Quit	종료
 Save	저장
 PLAY	플레이

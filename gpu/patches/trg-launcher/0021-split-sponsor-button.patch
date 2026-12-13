@@ -1,0 +1,153 @@
+--- a/include/trg/launcher.h
++++ b/include/trg/launcher.h
+@@ -179,6 +179,9 @@
+   std::string label;
+   std::string url;
+   ImTextureID icon{};  // optional; drawn before the label
++  // Optional second link: the footer button is then cut on a diagonal, this link on its right half (pen icon).
++  std::string second_label;
++  std::string second_url;
+ };
+ 
+ struct LauncherConfig {
+--- a/src/launcher.cpp
++++ b/src/launcher.cpp
+@@ -198,6 +198,117 @@
+   }
+   dl->AddText(font, font_size, ImVec2(x + icon + gap, cy - text.y * 0.5f), IM_COL32_WHITE, label);
+   return pressed;
++}
++
++// Two links in one footer button, cut on a diagonal: the sponsor on the left, the second link on the right.
++constexpr float kPi = 3.14159265f;
++const ImVec4 kSecondBlue(0.20f, 0.47f, 0.86f, 1.0f);
++const ImVec4 kSecondBlueHot(0.30f, 0.57f, 0.94f, 1.0f);
++const ImVec4 kSecondBlueActive(0.15f, 0.38f, 0.74f, 1.0f);
++
++struct SplitMetrics {
++  float pad, gap, icon, slant, left, right;
++};
++
++SplitMetrics SplitButtonMetrics(const SponsorLink& sponsor, ImFont* font, float font_size, float scale, float height) {
++  SplitMetrics m{};
++  m.pad = 16 * scale;
++  m.gap = 8 * scale;
++  m.icon = SponsorIconSize(font_size);
++  m.slant = height * 0.22f;
++  const float a = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, T(sponsor.label.c_str())).x;
++  const float b = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, T(sponsor.second_label.c_str())).x;
++  const float heart = sponsor.icon != ImTextureID{} ? m.icon + m.gap : 0.0f;
++  m.left = m.pad + heart + a + m.pad;
++  m.right = m.pad + m.icon + m.gap + b + m.pad;
++  return m;
++}
++
++float SplitButtonWidth(const SponsorLink& sponsor, ImFont* font, float font_size, float scale, float height) {
++  const SplitMetrics m = SplitButtonMetrics(sponsor, font, font_size, scale, height);
++  return m.left + m.slant * 2 + m.right;
++}
++
++// A white pen, tip at the lower left.
++void DrawPen(ImDrawList* dl, ImVec2 c, float size, ImU32 col) {
++  const ImVec2 d(0.7071f, -0.7071f), n(0.7071f, 0.7071f);
++  const float len = size * 1.05f, w = size * 0.30f;
++  auto at = [&](float along, float across) {
++    return ImVec2(c.x + d.x * along + n.x * across, c.y + d.y * along + n.y * across);
++  };
++  const float tip = -len * 0.5f, body = tip + w * 1.2f, cap = len * 0.5f - w * 0.55f, end = len * 0.5f;
++  dl->AddTriangleFilled(at(tip, 0), at(body, -w * 0.5f), at(body, w * 0.5f), col);
++  dl->AddQuadFilled(at(body + w * 0.18f, -w * 0.5f), at(cap, -w * 0.5f), at(cap, w * 0.5f), at(body + w * 0.18f, w * 0.5f), col);
++  dl->AddQuadFilled(at(cap + w * 0.18f, -w * 0.5f), at(end, -w * 0.5f), at(end, w * 0.5f), at(cap + w * 0.18f, w * 0.5f), col);
++}
++
++// 0 when nothing was pressed, 1 for the left (sponsor) link, 2 for the right one.
++int SplitSponsorButton(const char* id, const SponsorLink& sponsor, ImVec2 pos, ImVec2 size, ImFont* font,
++                       float font_size, float scale) {
++  const SplitMetrics m = SplitButtonMetrics(sponsor, font, font_size, scale, size.y);
++  const float k = m.slant, mx = pos.x + m.left + k;  // the diagonal runs from (mx + k, top) to (mx - k, bottom)
++  ImGui::PushID(id);
++  ImGui::SetCursorScreenPos(pos);
++  const bool left_pressed = ImGui::InvisibleButton("##left", ImVec2(mx - pos.x, size.y));
++  const bool left_hovered = ImGui::IsItemHovered(), left_held = ImGui::IsItemActive();
++  const bool left_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
++  ImGui::SetCursorScreenPos(ImVec2(mx, pos.y));
++  const bool right_pressed = ImGui::InvisibleButton("##right", ImVec2(pos.x + size.x - mx, size.y));
++  const bool right_hovered = ImGui::IsItemHovered(), right_held = ImGui::IsItemActive();
++  const bool right_focus = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
++  ImGui::PopID();
++
++  const ImVec2 a = pos, b(pos.x + size.x, pos.y + size.y);
++  const ImVec2 mouse = ImGui::GetIO().MousePos;
++  const bool on_left = mouse.x < mx + k - (mouse.y - a.y) / size.y * 2 * k;
++  const bool hovered = left_hovered || right_hovered, held = left_held || right_held;
++  int over = 0;
++  if (hovered || held) over = on_left ? 1 : 2;
++  else if (left_focus) over = 1;
++  else if (right_focus) over = 2;
++  if (hovered) {
++    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
++    ImGui::SetTooltip("%s", (on_left ? sponsor.url : sponsor.second_url).c_str());
++  }
++  auto colour = [&](int side, ImVec4 base, ImVec4 hot, ImVec4 active) {
++    if (over != side) return ImGui::GetColorU32(base);
++    return ImGui::GetColorU32(held ? active : hot);
++  };
++
++  ImDrawList* dl = ImGui::GetWindowDrawList();
++  const float r = 12 * scale, cut = 2.5f * scale;
++  dl->PathArcTo(ImVec2(a.x + r, a.y + r), r, kPi, kPi * 1.5f);
++  dl->PathLineTo(ImVec2(mx + k - cut, a.y));
++  dl->PathLineTo(ImVec2(mx - k - cut, b.y));
++  dl->PathArcTo(ImVec2(a.x + r, b.y - r), r, kPi * 0.5f, kPi);
++  dl->PathFillConvex(colour(1, kSponsorPink, kSponsorPinkHot, kSponsorPinkActive));
++  dl->PathLineTo(ImVec2(mx + k + cut, a.y));
++  dl->PathArcTo(ImVec2(b.x - r, a.y + r), r, kPi * 1.5f, kPi * 2.0f);
++  dl->PathArcTo(ImVec2(b.x - r, b.y - r), r, 0.0f, kPi * 0.5f);
++  dl->PathLineTo(ImVec2(mx - k + cut, b.y));
++  dl->PathFillConvex(colour(2, kSecondBlue, kSecondBlueHot, kSecondBlueActive));
++
++  const float cy = a.y + size.y * 0.5f;
++  float x = a.x + m.pad;
++  if (sponsor.icon != ImTextureID{}) {
++    dl->AddImage(ImTextureRef(sponsor.icon), ImVec2(x, cy - m.icon * 0.5f), ImVec2(x + m.icon, cy + m.icon * 0.5f));
++    x += m.icon + m.gap;
++  }
++  const char* left = T(sponsor.label.c_str());
++  dl->AddText(font, font_size, ImVec2(x, cy - font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, left).y * 0.5f),
++              IM_COL32_WHITE, left);
++  x = mx + k + m.pad;
++  DrawPen(dl, ImVec2(x + m.icon * 0.5f, cy), m.icon, IM_COL32_WHITE);
++  x += m.icon + m.gap;
++  const char* right = T(sponsor.second_label.c_str());
++  dl->AddText(font, font_size, ImVec2(x, cy - font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, right).y * 0.5f),
++              IM_COL32_WHITE, right);
++
++  if (left_pressed || right_pressed) {
++    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) return on_left ? 1 : 2;
++    return left_pressed ? 1 : 2;
++  }
++  return 0;
+ }
+ 
+ }  // namespace
+@@ -1372,11 +1483,18 @@
+   if (!sponsor.url.empty()) {
+     ImFont* font = config_.fonts.semibold;
+     const float font_size = ImGui::GetFontSize();
+-    const ImVec2 size(SponsorButtonWidth(sponsor, font, font_size, s_), bh);
++    const bool split = !sponsor.second_url.empty();
++    const ImVec2 size(split ? SplitButtonWidth(sponsor, font, font_size, s_, bh)
++                            : SponsorButtonWidth(sponsor, font, font_size, s_), bh);
+     const float x = quit_x - gap - size.x;
+     if (x >= help_x + note_w + gap) {
+       left_end = x;
+-      if (SponsorButton("##sponsor_footer", sponsor, ImVec2(x, cy - size.y * 0.5f), size, font, font_size, s_)) {
++      if (split) {
++        const int side = SplitSponsorButton("##sponsor_footer", sponsor, ImVec2(x, cy - size.y * 0.5f), size, font,
++                                            font_size, s_);
++        if (side == 1) OpenUrl(sponsor.url);
++        if (side == 2) OpenUrl(sponsor.second_url);
++      } else if (SponsorButton("##sponsor_footer", sponsor, ImVec2(x, cy - size.y * 0.5f), size, font, font_size, s_)) {
+         OpenUrl(sponsor.url);
+       }
+     }
