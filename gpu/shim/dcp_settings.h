@@ -30,6 +30,7 @@ struct Values {
     // Frame counter overlay: font size in percent and corner (0 top left, 1 top right, 2 bottom left, 3 bottom right).
     std::atomic<bool> show_fps{false};
     std::atomic<int> overlay_scale{100}, overlay_corner{1};
+    std::atomic<int> menu_scale{100}; ///< The Options menu's size in percent (50-200)
     // The Ping panel (Online Play only), below the frame counter. F3 switches it for the session; never saved here.
     std::atomic<bool> show_ping{false};
     std::atomic<int> display_mode{0};
@@ -39,6 +40,9 @@ struct Values {
     std::atomic<bool> rcas{true};
     std::atomic<int> rcas_strength{75};
     std::atomic<bool> smaa{false};
+#ifdef __ANDROID__
+    std::atomic<bool> adaptive_smaa{true}, smaa_suspended{false};
+#endif
     std::string graphics_card; ///< exact Vulkan device name; empty: the first usable device. Set by Load() only
     std::atomic<int> renderer{0}; ///< DcpRenderer::Choice; read once at start
     std::atomic<int> anisotropy{0}; ///< 0: the game's own; 2, 4, 8 or 16 times

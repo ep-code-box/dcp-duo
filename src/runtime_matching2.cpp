@@ -34,8 +34,13 @@
 #include "net/relay_ends.h"
 #include "net/relay_frame.h"
 #include "runtime_online.h"
+#include "runtime_cheats.h"
 
+#if defined(__aarch64__) /* Android: guest code runs in Box64, host functions use the native ABI (android/) */
+#define DCP_SYSV
+#else
 #define DCP_SYSV __attribute__((sysv_abi))
+#endif
 
 namespace dcp::online {
 namespace {
@@ -119,7 +124,7 @@ struct Signal {
 };
 
 enum class Kind { kGame, kInternal, kResume, kUdp, kPresence, kFriends, kBossRooms, kSearch, kCreateJoin, kWorlds, kStory, kBossBattle, kCommsReport,
-                  kAppearance, kIntegrity, kCombat };
+                  kAppearance, kIntegrity, kCombat, kPageFriends, kPageRequests, kPageAdd, kPageAnswer };
 
 struct Pending {
     Kind kind = Kind::kInternal;
@@ -187,6 +192,12 @@ struct State {
     std::string friend_code;
     std::vector<OnlinePlayer> friend_list;
     bool friend_list_known = false;
+    // what the Android dashboard's Online tab adds: friend requests, the room's join code and a join code to look for
+    std::vector<OnlinePlayer> friend_incoming, friend_outgoing;
+    std::string room_code, page_join_code;
+    int page_notice = 0; // PageNotice
+    std::string page_notice_name, page_notice_code;
+    bool page_refresh_wanted = false;
     // what the game's player cards show: each player's platform and port version, by online id
     std::map<std::string, Client> clients;
     std::set<std::string> refused_friend_rooms;
@@ -450,6 +461,8 @@ void ClearRoom() {
         g.socket->disable_relay();
     }
     g.room = 0;
+    g.room_code.clear();
+    runtime_cheats_set_online_room(0);
     boss_battle_online_set_room_id(0);
     g.me = g.owner = 0;
     g.members.clear();
@@ -461,6 +474,7 @@ void ClearRoom() {
 uint8_t* JoinResponse(Block& b, const Json& body, PrivateStates& states) {
     const Json& room = body["room"];
     g.room = room["id"].as_u64();
+    runtime_cheats_set_online_room(g.room != 0);
     boss_battle_online_set_room_id(g.room);
     g.me = uint16_t(body["me"].as_int());
     g.owner = uint16_t(room["owner"].as_int());
@@ -561,6 +575,17 @@ uint8_t* WorldsResponse(Block& b, const Json& body) {
 
 // ---- requests ----
 bool LinkUsable() { return g.link && !g.down; }
+
+// The Online tab's friend list and requests, read again. Caller holds g_mutex. Before sign-in it waits for kUp.
+void PageRefresh() {
+    if (!LinkUsable() || !g.up || g.lost) {
+        g.page_refresh_wanted = true;
+        return;
+    }
+    g.page_refresh_wanted = false;
+    g.pending[g.link->request("friends.list", Json::Object())] = Pending{Kind::kPageFriends, 0, nullptr, nullptr, 0};
+    g.pending[g.link->request("friends.requests", Json::Object())] = Pending{Kind::kPageRequests, 0, nullptr, nullptr, 0};
+}
 
 void Complete(const Pending& p, int32_t error) {
     if (!p.callback) return;
@@ -831,6 +856,31 @@ void OnResponse(const net::LobbyMessage& m) {
     case Kind::kCombat:
         if (error) std::printf("Combat Statistics: remote results not accepted (%s)\n", m.code.c_str());
         return;
+    case Kind::kPageFriends:
+        if (!error) {
+            g.friend_list = ReadOnlinePlayers(m.body["friends"]);
+            g.friend_list_known = true;
+        }
+        return;
+    case Kind::kPageRequests:
+        if (!error) {
+            g.friend_incoming = ReadOnlinePlayers(m.body["incoming"]);
+            g.friend_outgoing = ReadOnlinePlayers(m.body["outgoing"]);
+        }
+        return;
+    case Kind::kPageAdd:
+    case Kind::kPageAnswer: {
+        const std::string& shown = m.body["display_name"].as_string();
+        g.page_notice_name = SafeName(shown.empty() ? m.body["name"].as_string() : shown);
+        g.page_notice_code = m.code;
+        g.page_notice = error                                         ? PAGE_NOTICE_REFUSED
+                        : p.kind == Kind::kPageAnswer                 ? PAGE_NOTICE_ANSWERED
+                        : m.body["state"].as_string() == "friends"    ? PAGE_NOTICE_FRIENDS
+                                                                      : PAGE_NOTICE_SENT;
+        std::printf("Matching2: friend request answered (%s)\n", m.code.c_str());
+        PageRefresh();
+        return;
+    }
     case Kind::kStory:
         if (error && g.story_sent == p.story_step) g.story_sent = EARLY_STORY_NO_STEP;
         return;
@@ -928,6 +978,12 @@ void OnResponse(const net::LobbyMessage& m) {
         } else if (p.kind == Kind::kCreateJoin) {
             PrivateStates states;
             data = JoinResponse(*block, m.body, states);
+            g.room_code = m.body["room"]["code"].as_string();
+            // The Online tab's join code found its room: later searches are the game's own again.
+            if (p.event == kEvJoin && !g.page_join_code.empty()) {
+                std::printf("Matching2: joined the room of join code %s; the code is cleared\n", g.page_join_code.c_str());
+                g.page_join_code.clear();
+            }
             const Json& ints = m.body["room"]["ints"];
             g.boss_attr = int(IntAttrOf(ints, BOSS_BATTLE_ROOM_ATTR, BOSS_BATTLE_ROOM_NONE));
             // A Boss Battle room is no story session: each player keeps its own story.
@@ -1005,7 +1061,10 @@ void OnEvent(const net::LobbyMessage& m) {
         std::printf("Chat: %s: %s\n", SafeName(b["name"].as_string()).c_str(), b["text"].as_string().substr(0, 120).c_str());
         return;
     }
-    if (m.event.rfind("friend.", 0) == 0) return;
+    if (m.event.rfind("friend.", 0) == 0) {
+        PageRefresh();
+        return;
+    }
     if (!g.room || b["room"].as_u64() != g.room) return;
     auto block = std::make_shared<Block>();
     if (m.event == "room.member_joined") {
@@ -1149,6 +1208,7 @@ void OnLink(const net::LobbyMessage& m) {
         g.friend_code = m.body["friend_code"].as_string();
         NoteLobbyAddress(m.body["ip"].as_string());
         std::printf("Matching2: signed in to the lobby as %s; it sees %s\n", settings().name.c_str(), m.body["ip"].as_string().c_str());
+        PageRefresh();
         if (g.start_wanted) PushContextEvent(kCtxStarted, 0);
     } else if (m.kind == K::kLost) {
         g.lost = true;
@@ -1203,6 +1263,8 @@ void OnLink(const net::LobbyMessage& m) {
         g.boss_friend_names.clear();
         g.friend_list.clear();
         g.friend_list_known = false;
+        g.friend_incoming.clear();
+        g.friend_outgoing.clear();
         ++g.friends_generation;
         RoomGone(kRoomDestroyed);
         if (g.start_wanted) PushContextEvent(was_up ? kCtxStartOver : kCtxStarted, m.code == "unauthorized" ? kErrIdentity : kErrLobbyDown);
@@ -1533,7 +1595,7 @@ DCP_SYSV int32_t m2_search_room(uint16_t context, const uint8_t* request, const 
     if (boss_battle_online_search_wanted()) body.set("boss_battle", true);
     body.set("from", int64_t(std::max<uint32_t>(1, Rd<uint32_t>(request, 0x10))));
     body.set("count", int64_t(std::clamp<uint32_t>(Rd<uint32_t>(request, 0x14), 1, 20)));
-    const std::string& code = settings().join_code;
+    const std::string code = g.page_join_code.empty() ? settings().join_code : g.page_join_code;
     if (!code.empty()) {
         // A join code names one room: the game's own conditions (which follow the searcher's stage) do not apply.
         body.set("code", code);
@@ -1869,7 +1931,59 @@ PageLink page_link() {
     out.friend_code = g.friend_code;
     out.friends_known = g.friend_list_known;
     out.friends = g.friend_list;
+    out.incoming = g.friend_incoming;
+    out.outgoing = g.friend_outgoing;
+    out.room_code = g.room ? g.room_code : std::string();
+    out.join_code = g.page_join_code;
+    out.notice = g.page_notice;
+    out.notice_name = g.page_notice_name;
+    out.notice_code = g.page_notice_code;
     return out;
+}
+
+void page_refresh() {
+    if (!settings().enabled) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!LinkUsable() && !StartLink("the Online tab")) return;
+    PageRefresh();
+}
+
+namespace {
+// A friend request or answer from the Online tab: refused locally while the lobby is not signed in.
+bool PageSend(const char* op, Json body, Kind kind) {
+    g.page_notice = 0;
+    if (!LinkUsable() && !StartLink("the Online tab")) return false;
+    if (!g.up || g.lost) {
+        g.page_notice = PAGE_NOTICE_REFUSED;
+        g.page_notice_name.clear();
+        g.page_notice_code = "not_signed_in";
+        return false;
+    }
+    g.pending[g.link->request(op, std::move(body))] = Pending{kind, 0, nullptr, nullptr, 0};
+    return true;
+}
+} // namespace
+
+void page_add_friend(const std::string& code) {
+    if (!settings().enabled) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Json body = Json::Object();
+    body.set("code", code);
+    PageSend("friends.add", std::move(body), Kind::kPageAdd);
+}
+
+void page_answer(const std::string& account, bool accept) {
+    if (!settings().enabled) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Json body = Json::Object();
+    body.set("account", account);
+    PageSend(accept ? "friends.accept" : "friends.decline", std::move(body), Kind::kPageAnswer);
+}
+
+void page_set_join_code(const std::string& code) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g.page_join_code = code;
+    std::printf("Matching2: join code %s\n", code.empty() ? "cleared" : code.c_str());
 }
 
 bool friends_busy() {

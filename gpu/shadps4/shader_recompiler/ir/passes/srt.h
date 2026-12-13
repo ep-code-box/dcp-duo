@@ -13,7 +13,19 @@ struct Archive;
 
 namespace Shader {
 
+#if defined(__aarch64__)
+// arm64: the walker is bytecode for RunSrtWalker (srt_walker_arm64.cpp), not machine code.
+using PFN_SrtWalker = const u8*;
+void RunSrtWalker(PFN_SrtWalker walker, const u32* user_data, u32* flat_dst);
+inline void CallSrtWalker(PFN_SrtWalker walker, const u32* user_data, u32* flat_dst) {
+    RunSrtWalker(walker, user_data, flat_dst);
+}
+#else
 using PFN_SrtWalker = void PS4_SYSV_ABI (*)(const u32* /*user_data*/, u32* /*flat_dst*/);
+inline void CallSrtWalker(PFN_SrtWalker walker, const u32* user_data, u32* flat_dst) {
+    walker(user_data, flat_dst);
+}
+#endif
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size);
 
 struct PersistentSrtInfo {

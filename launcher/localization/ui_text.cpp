@@ -11,10 +11,12 @@ namespace dcp {
 namespace localization {
 
 extern const char kPtBrUiTextTsv[];
+extern const char kKoUiTextTsv[];
 
 namespace {
 
 std::atomic<bool> g_portuguese_brazil{false};
+std::atomic<bool> g_korean{false};
 
 bool DecodeUi(std::string_view escaped, std::string& out) {
     out.clear();
@@ -40,7 +42,12 @@ bool DecodeUi(std::string_view escaped, std::string& out) {
 
 } // namespace
 
-void SetActiveLanguage(std::string_view key) { g_portuguese_brazil = key == kPortugueseBrazilKey; }
+void SetActiveLanguage(std::string_view key) {
+    g_portuguese_brazil = key == kPortugueseBrazilKey;
+    g_korean = key == kKoreanUiKey;
+}
+
+bool KoreanSelected() { return g_korean; }
 
 bool PortugueseBrazilSelected() { return g_portuguese_brazil; }
 
@@ -75,6 +82,11 @@ UiTextTable ParseUiTextTable(std::string_view tsv) {
     return table;
 }
 
+const UiTextTable& KoreanUiText() {
+    static const UiTextTable table = ParseUiTextTable(kKoUiTextTsv);
+    return table;
+}
+
 const UiTextTable& PortugueseBrazilUiText() {
     static const UiTextTable table = ParseUiTextTable(kPtBrUiTextTsv);
     return table;
@@ -84,15 +96,32 @@ const UiTextTable& PortugueseBrazilUiText() {
 
 namespace {
 
-const std::unordered_map<std::string_view, const std::string*>& PortugueseBrazilIndex() {
-    static const auto index = [] {
-        std::unordered_map<std::string_view, const std::string*> map;
-        for (const localization::UiTextRow& row : localization::PortugueseBrazilUiText().rows) {
-            map.emplace(row.english, &row.text);
-        }
-        return map;
-    }();
+using TextIndex = std::unordered_map<std::string_view, const std::string*>;
+
+TextIndex BuildIndex(const localization::UiTextTable& table) {
+    TextIndex map;
+    for (const localization::UiTextRow& row : table.rows) {
+        map.emplace(row.english, &row.text);
+    }
+    return map;
+}
+
+const TextIndex& PortugueseBrazilIndex() {
+    static const TextIndex index = BuildIndex(localization::PortugueseBrazilUiText());
     return index;
+}
+
+const TextIndex& KoreanIndex() {
+    static const TextIndex index = BuildIndex(localization::KoreanUiText());
+    return index;
+}
+
+// The table of the active language; null for English.
+const TextIndex* ActiveIndex() {
+    if (localization::PortugueseBrazilSelected()) {
+        return &PortugueseBrazilIndex();
+    }
+    return localization::KoreanSelected() ? &KoreanIndex() : nullptr;
 }
 
 struct ValueRow {
@@ -126,30 +155,33 @@ const std::vector<ValueRow>& PortugueseBrazilValueRows() {
 } // namespace
 
 const char* Tr(const char* english) {
-    if (english == nullptr || !localization::PortugueseBrazilSelected()) {
+    const TextIndex* index = english == nullptr ? nullptr : ActiveIndex();
+    if (index == nullptr) {
         return english;
     }
-    const auto& index = PortugueseBrazilIndex();
-    const auto found = index.find(english);
-    return found == index.end() ? english : found->second->c_str();
+    const auto found = index->find(english);
+    return found == index->end() ? english : found->second->c_str();
 }
 
 std::string Tr(const std::string& english) {
-    if (!localization::PortugueseBrazilSelected()) {
+    const TextIndex* index = ActiveIndex();
+    if (index == nullptr) {
         return english;
     }
-    const auto& index = PortugueseBrazilIndex();
-    const auto found = index.find(english);
-    return found == index.end() ? english : *found->second;
+    const auto found = index->find(english);
+    return found == index->end() ? english : *found->second;
 }
 
 std::string TrValue(const std::string& english) {
-    if (!localization::PortugueseBrazilSelected()) {
+    const TextIndex* active = ActiveIndex();
+    if (active == nullptr) {
         return english;
     }
-    const auto& index = PortugueseBrazilIndex();
-    if (const auto found = index.find(english); found != index.end()) {
+    if (const auto found = active->find(english); found != active->end()) {
         return *found->second;
+    }
+    if (!localization::PortugueseBrazilSelected()) {
+        return english;
     }
     const std::string_view text = english;
     for (const ValueRow& row : PortugueseBrazilValueRows()) {

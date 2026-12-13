@@ -1,5 +1,16 @@
 #include "isa_emulate.h"
+#if defined(__x86_64__)
 #include <cpuid.h>
+#else
+/* Android arm64: Box64 provides every Jaguar instruction set the game uses. */
+#define bit_SSE4_1 (1u << 19)
+#define bit_SSE4_2 (1u << 20)
+#define bit_POPCNT (1u << 23)
+#define bit_AVX (1u << 28)
+#define bit_MOVBE (1u << 22)
+#define bit_BMI (1u << 3)
+#define bit_LZCNT (1u << 5)
+#endif
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -167,18 +178,25 @@ size_t isa_emulate(const uint8_t *code, uint64_t rip, uint64_t gpr[16], uint64_t
 }
 
 IsaHostFeatures isa_host_features(void) {
+#if !defined(__x86_64__)
+    IsaHostFeatures all = {0xffffffffu, 0xffffffffu, 0xffffffffu};
+    return all;
+#else
     IsaHostFeatures host = {0, 0, 0};
     unsigned a, b, c, d;
     if (__get_cpuid(1, &a, &b, &c, &d)) {
         host.leaf1_ecx = c;
         /* AVX counts only when the OS saves the YMM state (OSXSAVE and XCR0 bits 1-2). */
         unsigned xcr0 = 0, high = 0;
+#if defined(__x86_64__)
         if (c & bit_OSXSAVE) __asm__ volatile("xgetbv" : "=a"(xcr0), "=d"(high) : "c"(0));
+#endif
         if ((xcr0 & 6) != 6) host.leaf1_ecx &= ~(uint32_t)bit_AVX;
     }
     if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) host.leaf7_ebx = b;
     if (__get_cpuid(0x80000001, &a, &b, &c, &d)) host.ext1_ecx = c;
     return host;
+#endif
 }
 
 int isa_missing_sets(IsaHostFeatures host, int emulated, char *out, size_t size) {
@@ -205,6 +223,10 @@ int isa_missing_sets(IsaHostFeatures host, int emulated, char *out, size_t size)
 }
 
 void isa_host_name(char *out, size_t size) {
+#if !defined(__x86_64__)
+    snprintf(out, size, "arm64 host; the game's x86-64 code is translated by Box64");
+    return;
+#else
     unsigned regs[12] = {0}, high = __get_cpuid_max(0x80000000, NULL);
     for (unsigned i = 0; high >= 0x80000004 && i < 3; ++i)
         __get_cpuid(0x80000002 + i, &regs[4 * i], &regs[4 * i + 1], &regs[4 * i + 2], &regs[4 * i + 3]);
@@ -213,6 +235,7 @@ void isa_host_name(char *out, size_t size) {
     const char *name = brand;
     while (*name == ' ') ++name;
     snprintf(out, size, "%s", *name ? name : "unknown processor");
+#endif
 }
 
 #ifdef _WIN32

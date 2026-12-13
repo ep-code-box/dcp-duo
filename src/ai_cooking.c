@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "ai_cooking_profiles.h"
@@ -14,12 +15,13 @@ enum { LOG_LINE_LIMIT = 2000 };
 
 enum {
     FPS = 60,
-    SLOTS = 2,
+    SLOTS = AI_COOK_POTS,
     MOVE_LIMIT = 420,
     SEARCH_FRAMES_PICK = 120,
     SEARCH_FRAMES_PLACE = 330,
     SEARCH_FRAMES_OTHER = 240,
     ARRIVE_CHECK_FRAMES = 3,
+    TOUCH_MISS_TIMEOUT = 36, /* abandon an unconfirmed point; never authorize a press */
     FOOD_HIT_RADIUS = 200,
     FAULT_SLOTS = 16,
     FAULT_MAX_FRAMES = 3600,
@@ -90,7 +92,7 @@ enum {
     WISH_LIMIT = 4
 };
 
-typedef enum { PH_NONE, PH_MOVE, PH_SEARCH, PH_SETTLE, PH_PRESS, PH_HELD, PH_RELEASE, PH_CONFIRM } Phase;
+typedef enum { PH_NONE, PH_MOVE, PH_SEARCH, PH_SETTLE, PH_PRESS, PH_HELD, PH_ABORT_MOVE, PH_RELEASE, PH_CONFIRM } Phase;
 typedef enum {
     ACT_NONE,
     ACT_PICK_INGREDIENT,
@@ -118,7 +120,7 @@ enum { CACHE_NONE, CACHE_HIT, CACHE_CROSS, CACHE_MISS };
 typedef enum { RESULT_PENDING, RESULT_CONFIRMED, RESULT_REJECTED } Result;
 
 static const char *const kPhaseNames[] = {"IDLE", "MOVE_TO_TARGET", "SEARCH_HOVER", "SETTLE", "BUTTON_PRESS",
-                                          "BUTTON_HELD", "BUTTON_RELEASE", "WAIT_NATIVE_CONFIRMATION"};
+                                          "BUTTON_HELD", "CANCEL_ON_EMPTY_TABLE", "BUTTON_RELEASE", "WAIT_NATIVE_CONFIRMATION"};
 static const char *const kActNames[] = {"NONE",          "PICK_INGREDIENT", "PLACE_INGREDIENT", "PICK_SEASONING",
                                         "APPLY_SEASONING", "STIR",          "REMOVE_DISH",      "SERVE_DISH",
                                         "EAT",           "CANCEL_OR_DROP"};
@@ -188,7 +190,7 @@ typedef struct {
     int use_wp;
     Phase phase;
     int phase_frames, frames;
-    int hold_target, hold;
+    int hold_target, hold, cancel_release;
     float search_x[SEARCH_POINTS], search_y[SEARCH_POINTS];
     int search_count, search_index;
     int settle, hover_stable, last_hover;
@@ -259,6 +261,58 @@ static Agent agents[AI_COOK_SEATS];
 static unsigned driven;
 static int served_any;
 static atomic_int setting;
+static atomic_int recording;
+/* Protected by stdout's existing stream lock; no recording thread or per-frame file polling. */
+static unsigned recording_session, recording_events;
+static void recording_lock(void) {
+#ifdef _WIN32
+    _lock_file(stdout);
+#else
+    flockfile(stdout);
+#endif
+}
+static void recording_unlock(void) {
+#ifdef _WIN32
+    _unlock_file(stdout);
+#else
+    funlockfile(stdout);
+#endif
+}
+
+
+int ai_cooking_recording(void) { return atomic_load(&recording); }
+
+void ai_cooking_set_recording(int on) {
+    on = on != 0;
+    recording_lock();
+    if (atomic_load(&recording) != on) {
+        if (on) {
+            ++recording_session;
+            recording_events = 0;
+            printf(LOG "TEST_RECORD_START session=%u\n", recording_session);
+        } else {
+            printf(LOG "TEST_RECORD_STOP session=%u events=%u\n", recording_session, recording_events);
+        }
+        atomic_store(&recording, on);
+        fflush(stdout);
+    }
+    recording_unlock();
+}
+
+static void record_event(int seat, const char *name, const char *fields) {
+    if (!ai_cooking_recording()) return;
+    recording_lock();
+    if (atomic_load(&recording)) {
+        printf(LOG "TEST_RECORD session=%u seat=%d event=%s {%s}\n", recording_session, seat, name, fields);
+        if (++recording_events >= LOG_LINE_LIMIT) {
+            atomic_store(&recording, 0);
+            printf(LOG "TEST_RECORD_STOP session=%u events=%u reason=limit\n", recording_session, recording_events);
+            fflush(stdout);
+        }
+    }
+    recording_unlock();
+}
+
 static int8_t previous_profile[AI_COOK_SEATS] = {-1, -1, -1, -1};
 static const AiCookWorld *cur;
 static int camp_frames;
@@ -293,6 +347,20 @@ static int8_t test_profiles[AI_COOK_SEATS];
 static int test_profiles_set;
 static float human_last_x[AI_COOK_SEATS], human_last_y[AI_COOK_SEATS];
 
+/* The player's order (bottom screen): the dashboard thread posts a request, the game thread runs it on the player's seat
+ * with the companions' executor and publishes the state. order_seat >= 0 while the player's cursor is driven. */
+/* Four 7-bit requests fit in one atomic exchange, including taps between game frames. */
+static atomic_int order_request, order_public_count;
+static int order_slot, order_count, order_items[SLOTS], order_variants[SLOTS], order_retry[SLOTS];
+static int order_last_plate, order_last_start;
+static unsigned order_done;
+static atomic_int order_public = AI_COOK_ORDER_NONE, order_public_item = -1, order_public_variant, order_public_phase,
+    order_public_level;
+static int order_seat = -1, order_item = -1, order_variant, order_blocked_frames, order_frames;
+static _Atomic(const char *) order_reason;
+static int order_delivered;
+static int touch_placement = 1; /* place the cursor on its target (touch) instead of steering it */
+
 void ai_cooking_set_enabled(int enabled) {
     atomic_store(&setting, enabled != 0);
 }
@@ -316,6 +384,10 @@ void ai_cooking_set_food_table(const AiCookFood *table, int first_item, int coun
 
 static const AiCookFood *food_of(int item) {
     return item >= food_first && item < food_first + food_count ? &foods[item - food_first] : NULL;
+}
+
+const AiCookFood *ai_cooking_food(int item) {
+    return food_of(item);
 }
 
 static int level_frames(int item, int level) {
@@ -453,18 +525,42 @@ static int removal_allowed(const AiCookWorld *w, const Dish *d) {
     return ps == AI_COOK_POT_READY || (ps == AI_COOK_POT_IN_USE && c->level >= dish_removal_level(d));
 }
 
+/* The camp cursor's range; a point outside it is clamped by the game. */
+enum { CURSOR_MAX_X = 620, CURSOR_MAX_Y = 340 };
+
+/* Free and within the cursor's reach: an ingredient still outside the range (arriving on a carrier) cannot be hovered. */
 static int ingredient_free(const AiCookObject *o) {
     return o && o->group == AI_COOK_FOOD && o->unit >= 0 &&
-           (o->state == AI_COOK_IDLE || o->state == AI_COOK_FOOD_HOVERED || o->state == AI_COOK_FOOD_UNHOVERED);
+           (o->state == AI_COOK_IDLE || o->state == AI_COOK_FOOD_HOVERED || o->state == AI_COOK_FOOD_UNHOVERED) &&
+           (!o->positioned || (fabsf(o->touch_x) <= CURSOR_MAX_X && fabsf(o->touch_y) <= CURSOR_MAX_Y));
+}
+
+int ai_cooking_available_ingredients(const AiCookWorld *world, int *items, int capacity) {
+    if (!world || !items || capacity <= 0) return 0;
+    int count = 0;
+    for (int i = 0; i < world->object_count && i < AI_COOK_MAX_OBJECTS; ++i) {
+        const AiCookObject *o = &world->objects[i];
+        if (!ingredient_free(o) || o->item < AI_COOK_FIRST_INGREDIENT ||
+            o->item >= AI_COOK_FIRST_INGREDIENT + AI_COOK_INGREDIENT_COUNT) continue;
+        int seen = 0;
+        for (int k = 0; k < count; ++k) seen |= items[k] == o->item;
+        if (!seen && count < capacity) items[count++] = o->item;
+    }
+    return count;
 }
 
 static int seat_present(const AiCookWorld *w, int seat) {
     return w->seats[seat].kind == AI_COOK_SEAT_HUMAN || w->seats[seat].kind == AI_COOK_SEAT_AI;
 }
 
+/* A seat the player moves by hand: a human seat, unless the player's order drives it right now. */
+static int player_seat(const AiCookWorld *w, int seat) {
+    return w->seats[seat].kind == AI_COOK_SEAT_HUMAN && seat != order_seat;
+}
+
 static int human_hovers(const AiCookWorld *w, int unit) {
     for (int seat = 0; unit >= 0 && seat < AI_COOK_SEATS; ++seat)
-        if (w->seats[seat].kind == AI_COOK_SEAT_HUMAN && w->seats[seat].hover_unit == unit) return 1;
+        if (player_seat(w, seat) && w->seats[seat].hover_unit == unit) return 1;
     return 0;
 }
 
@@ -696,7 +792,25 @@ static const char *step_name(const Agent *a) {
     return ai_cook_op_name(a->profile->steps[a->pc].op);
 }
 
+/* One log line per flow event costs the game thread a write on every action. The handheld build keeps them off (the camp
+ * summary still prints) unless DCP_AI_COOK_LOG=1 asks for them; the desktop build keeps them. */
+static int event_lines_wanted(void) {
+#ifdef __ANDROID__
+    static int wanted = -1;
+    if (wanted < 0) {
+        const char *v = getenv("DCP_AI_COOK_LOG");
+        wanted = v && *v == '1';
+    }
+    return wanted;
+#else
+    return 1;
+#endif
+}
+
 static void emit(int seat, const char *name, Json *j, const char *fmt, ...) {
+    /* Disabled handheld logs must skip JSON/context formatting too. Test/event sinks still get every event. */
+    const int capture = ai_cooking_recording();
+    if (!event_sink && !capture && (!fmt || !event_lines_wanted())) return;
     const Agent *a = &agents[seat];
     Json all = {0};
     int carry_unit = -1;
@@ -717,8 +831,20 @@ static void emit(int seat, const char *name, Json *j, const char *fmt, ...) {
         memcpy(all.text + all.n, j->text, j->n + 1);
         all.n += j->n;
     }
+    if (capture && cur && seat >= 0 && seat < AI_COOK_SEATS) {
+        const AiCookSeat *s = &cur->seats[seat];
+        jadd(&all, "frame", "%u", cur->frame);
+        jadd(&all, "observed_cursor", "[%.1f,%.1f]", s->x, s->y);
+        jadd(&all, "observed_hover_unit", "%d", s->hover_unit);
+        jadd(&all, "press_latch", "%d", s->press_latch);
+        jadd(&all, "held_address", "\"0x%llx\"", (unsigned long long)s->held);
+    }
     if (event_sink) event_sink(seat, name, all.text);
-    if (!fmt) return;
+    if (capture) {
+        record_event(seat, name, all.text);
+        return;
+    }
+    if (!fmt || !event_lines_wanted()) return;
     if (log_lines >= LOG_LINE_LIMIT) {
         if (log_lines++ == LOG_LINE_LIMIT) puts(LOG "event lines limit reached for this camp; the camp summary is still printed");
         return;
@@ -737,6 +863,15 @@ static void emit(int seat, const char *name, Json *j, const char *fmt, ...) {
            elapsed / FPS / 60, elapsed / FPS % 60, seat, s ? class_name(s->klass) : "?", a->profile_id + 1,
            a->profile ? a->profile->name : "-", step_name(a), name, text, left / (double)FPS, s ? s->x : 0.0f,
            s ? s->y : 0.0f, s ? s->hover_unit : -1, kCarryNames[carry], carry_unit);
+}
+
+void ai_cooking_record_input(int seat, int held, int pressed, int released) {
+    if (!ai_cooking_recording() || seat < 0 || seat >= AI_COOK_SEATS) return;
+    Json j = {0};
+    jadd(&j, "held", "%d", held);
+    jadd(&j, "pressed", "%d", pressed);
+    jadd(&j, "released", "%d", released);
+    emit(seat, "INPUT_EDGE", &j, NULL);
 }
 
 static void blocked(Agent *a, int seat, const char *why) {
@@ -763,6 +898,7 @@ void ai_cooking_native_click(int seat, AiCookGroup group, int index, const char 
     jadd(&j, "click_point", "[%.1f,%.1f]", x, y);
     if (!a->profile) {
         if (event_sink) event_sink(seat, station ? "STATION_HANDLER_ENTERED" : "PLATE_HANDLER_ENTERED", j.text);
+        record_event(seat, station ? "STATION_HANDLER_ENTERED" : "PLATE_HANDLER_ENTERED", j.text);
         return;
     }
     a->click_frame = a->now;
@@ -1054,6 +1190,7 @@ static int hold_for_seasoning(const AiCookWorld *w, int seat, Dish *d) {
 static const AiCookObject *seasoning_candidate(const AiCookWorld *w, int seat, Dish *d) {
     const Agent *a = &agents[seat];
     if (d->phase != DISH_COOKING || d->season_unit >= 0 || d->seasonings >= d->seasonings_wanted || a->now < d->season_block_until) return NULL;
+    if (seat == order_seat && !pot_settled(ai_cooking_object_of(w, AI_COOK_COOKWARE, d->pot))) return NULL;
     const AiCookObject *o = nearest_seasoning(w, seat, d);
     if (!o) return NULL;
     const int need = season_cycle_frames(w, seat, d, o);
@@ -1159,6 +1296,13 @@ static void sync_dish(const AiCookWorld *w, int seat, int slot) {
     int carried_unit = -1;
     const AiCookCarry carry = ai_cooking_seat_carry(w, seat, &carried_unit);
     if (plate >= 0) {
+        /* Record the actual plate link before release_slot clears the dish. */
+        if (seat == order_seat && slot < order_count &&
+            d->item == order_items[slot] && d->variant == order_variants[slot]) {
+            order_done |= 1u << slot;
+            if (plate == seat) order_last_plate = d->food_unit;
+            order_delivered = order_done == (1u << order_count) - 1;
+        }
         if (d->phase < DISH_PLATE_FILLED) {
             d->recipient = plate;
             if (d->phase == DISH_SERVING_REQUESTED) record_served(w, seat, d, plate);
@@ -1406,7 +1550,7 @@ static int pots_free_for_others(const AiCookWorld *w, int self) {
 /* The player keeps a cookware free unless the player has been idle for a while or already cooks. */
 static int human_needs_pot(const AiCookWorld *w) {
     for (int s = 0; s < AI_COOK_SEATS; ++s) {
-        if (w->seats[s].kind != AI_COOK_SEAT_HUMAN) continue;
+        if (!player_seat(w, s)) continue;
         int cooking = 0;
         for (int k = 0; k < AI_COOK_POTS; ++k) {
             const AiCookObject *c = ai_cooking_object_of(w, AI_COOK_COOKWARE, k);
@@ -1451,6 +1595,7 @@ static int choose_pot(const AiCookWorld *w, int seat, int second, const char **b
     Ranking r = {0};
     const AiCookObject *anchor = ai_cooking_object_by_unit(w, a->planned_unit[second]);
     for (int pot = 0; pot < AI_COOK_POTS; ++pot) {
+        if (seat == order_seat && ai_cook_cookware_variant(pot) != order_variant) continue;
         const AiCookObject *c = ai_cooking_object_of(w, AI_COOK_COOKWARE, pot);
         const AiCookObject *st = ai_cooking_object_of(w, AI_COOK_STATION, pot);
         if (!c || c->unit < 0) continue;
@@ -1491,6 +1636,10 @@ static int choose_pot(const AiCookWorld *w, int seat, int second, const char **b
 
 static int plate_eligible(const AiCookWorld *w, int self, int seat, const char **why) {
     const AiCookObject *p = ai_cooking_object_of(w, AI_COOK_PLATE, seat);
+    /* While 1P's order runs the companions leave 1P's plate to it; the order itself serves 1P first and, when 1P's plate
+     * is taken, any other free plate. */
+    if (order_seat >= 0 && self != order_seat && seat == order_seat)
+        return *why = "player plate reserved for the order", 0;
     if (!seat_present(w, seat)) return *why = "seat empty or remote", 0;
     if (!p || p->unit < 0) return *why = "no plate object", 0;
     if (p->linked >= 0)
@@ -1501,7 +1650,7 @@ static int plate_eligible(const AiCookWorld *w, int self, int seat, const char *
     if (!plate_state_free(p->state)) return *why = "plate in an unknown state", 0;
     if (plate_claimed_by_other(self, seat) >= 0) return *why = "reserved: another companion is serving it", 0;
     for (int h = 0; h < AI_COOK_SEATS; ++h)
-        if (w->seats[h].kind == AI_COOK_SEAT_HUMAN && w->seats[h].hover_unit == p->unit &&
+        if (player_seat(w, h) && w->seats[h].hover_unit == p->unit &&
             ai_cooking_seat_carry(w, h, NULL) == AI_COOK_CARRY_DISH)
             return *why = "the player is serving it", 0;
     return 1;
@@ -1629,7 +1778,7 @@ static AiCookAvailability item_availability(const AiCookWorld *w, int seat, int 
         if (o->state == AI_COOK_FOOD_HELD) {
             for (int s = 0; s < AI_COOK_SEATS; ++s) {
                 if (w->seats[s].held != o->address) continue;
-                human |= w->seats[s].kind == AI_COOK_SEAT_HUMAN;
+                human |= player_seat(w, s);
                 companion |= w->seats[s].kind == AI_COOK_SEAT_AI;
             }
         } else if (o->state == AI_COOK_FOOD_SPAWNING || o->state == AI_COOK_FOOD_APPEARING) {
@@ -1736,6 +1885,7 @@ static int plan_recipe(const AiCookWorld *w, int seat, int slot, int fixed_pot, 
     for (int i = 0; i < w->object_count && count < PLAN_CANDIDATES; ++i) {
         const AiCookObject *o = &w->objects[i];
         if (o->group != AI_COOK_FOOD || ai_cooking_is_seasoning(o->item)) continue;
+        if (seat == order_seat && o->item != order_item) continue;
         if (holding && (!held || o->unit != held->unit)) continue;
         const char *why = holding ? NULL : ingredient_unusable(w, seat, o);
         if (why) {
@@ -1752,6 +1902,7 @@ static int plan_recipe(const AiCookWorld *w, int seat, int slot, int fixed_pot, 
         const AiCookFood *food = food_of(o->item) ? food_of(o->item) : &kNeutralFood;
         for (int pot = 0; pot < AI_COOK_POTS && count < PLAN_CANDIDATES; ++pot) {
             if (fixed_pot >= 0 && pot != fixed_pot) continue;
+            if (seat == order_seat && ai_cook_cookware_variant(pot) != order_variant) continue;
             if (pot_unusable(w, seat, pot, slot)) continue;
             const AiCookObject *st = ai_cooking_object_of(w, AI_COOK_STATION, pot);
             PlanCandidate *c = &list[count];
@@ -2006,6 +2157,14 @@ static void add_search(Action *x, float px, float py) {
 
 static void build_ring_search(Agent *a, Action *x, float cx, float cy) {
     x->search_count = x->search_index = 0;
+    if (touch_placement && a->profile == ai_cook_order_profile()) {
+        /* Small independent corrections only. A wide sweep crosses neighbouring ingredients. */
+        add_search(x, cx, cy - 32);
+        add_search(x, cx, cy + 32);
+        add_search(x, cx - 32, cy);
+        add_search(x, cx + 32, cy);
+        return;
+    }
     static const float radii[] = {30.0f, 60.0f, 95.0f, 130.0f, 170.0f, 210.0f};
     const float start = (float)random_between(a, 0, 359) * 0.0174533f;
     for (int r = 0; r < 6; ++r)
@@ -2051,12 +2210,56 @@ static int aim_control(const AiCookWorld *w, Agent *a, Action *x, int exact) {
     return 1;
 }
 
+/* Inside the target's hover rectangle, the point no other rectangle covers with the most room to spare: where rectangles
+ * overlap, the camp's hover test may give the cursor to the other object. Held food follows a cursor and is not counted.
+ * 0 without a rectangle. */
+static int clear_point(const AiCookWorld *w, const AiCookObject *t, float *ox, float *oy) {
+    if (!t->has_rect) return 0;
+    const float *r = t->rect;
+    const float w_ = r[2] - r[0], h_ = r[3] - r[1];
+    if (w_ <= 0.0f || h_ <= 0.0f) return 0;
+    enum { STEPS = 9 };
+    int best_cover = 1 << 30, found = 0;
+    float best_room = -1.0f;
+    for (int iy = 0; iy < STEPS; ++iy)
+        for (int ix = 0; ix < STEPS; ++ix) {
+            const float px = r[0] + w_ * (0.1f + 0.8f * (float)ix / (STEPS - 1));
+            const float py = r[1] + h_ * (0.1f + 0.8f * (float)iy / (STEPS - 1));
+            if (fabsf(px) > CURSOR_MAX_X || fabsf(py) > CURSOR_MAX_Y) continue;
+            float room = fminf(fminf(px - r[0], r[2] - px), fminf(py - r[1], r[3] - py));
+            int cover = 0;
+            for (int i = 0; i < w->object_count; ++i) {
+                const AiCookObject *o = &w->objects[i];
+                if (o == t || !o->has_rect || (o->group == AI_COOK_FOOD && o->state == AI_COOK_FOOD_HELD)) continue;
+                const float *q = o->rect;
+                if (px >= q[0] && px <= q[2] && py >= q[1] && py <= q[3]) { ++cover; continue; }
+                const float gx = px < q[0] ? q[0] - px : px > q[2] ? px - q[2] : 0.0f;
+                const float gy = py < q[1] ? q[1] - py : py > q[3] ? py - q[3] : 0.0f;
+                room = fminf(room, fmaxf(gx, gy));
+            }
+            if (cover < best_cover || (cover == best_cover && room > best_room)) {
+                best_cover = cover, best_room = room, *ox = px, *oy = py, found = 1;
+            }
+        }
+    return found;
+}
+
 static void aim_for(const AiCookWorld *w, Agent *a, Action *x) {
     const AiCookObject *t = ai_cooking_object_by_unit(w, x->hover_unit);
     float px, py;
     x->search_count = x->search_index = 0;
     if (aim_control(w, a, x, a->same_kind == (int)x->kind && a->same_pot == x->pot && a->same_count >= SAME_FAILURE_ESCALATE))
         return;
+    /* Cookware, plates and food: the centre of the rectangle the camp's hover test uses (read in the hooks) is exact. */
+    if (t && t->positioned && (t->group == AI_COOK_COOKWARE || t->group == AI_COOK_PLATE || t->group == AI_COOK_FOOD)) {
+        x->aim_x = t->touch_x;
+        x->aim_y = t->touch_y;
+        x->aim_source = "centre of the native hover rectangle";
+        if (t->group == AI_COOK_FOOD && clear_point(w, t, &x->aim_x, &x->aim_y))
+            x->aim_source = "point of the native hover rectangle clear of other objects";
+        x->cache = CACHE_MISS;
+        return;
+    }
     int cross = 0;
     const int food_target = t && t->group == AI_COOK_FOOD && t->positioned;
     int known = best_point(x->hover_unit, x->context, &px, &py, &cross);
@@ -2149,15 +2352,26 @@ static void start_action(const AiCookWorld *w, int seat, ActKind kind, int slot,
     x->hold_target = random_between(a, a->profile->hold_min, a->profile->hold_max);
     if (kind == ACT_CANCEL_OR_DROP) {
         x->hover_unit = -1;
-        x->aim_x = s->x + (float)random_between(a, -40, 40);
-        x->aim_y = s->y < 0 ? s->y + 200.0f : s->y - 200.0f;
+        if (touch_placement && seat == order_seat) {
+            /* Capture 101: moving up 200 landed on cookware. Verify the current
+             * point first, then try isolated table edges without a radial scan. */
+            x->aim_x = s->x;
+            x->aim_y = s->y;
+            add_search(x, 560, 300);
+            add_search(x, -560, 300);
+            add_search(x, 560, -300);
+            add_search(x, -560, -300);
+        } else {
+            x->aim_x = s->x + (float)random_between(a, -40, 40);
+            x->aim_y = s->y < 0 ? s->y + 200.0f : s->y - 200.0f;
+        }
         x->aim_source = "empty table area";
     } else {
         aim_for(w, a, x);
     }
     const float d = distance_to(s, x->aim_x, x->aim_y);
     x->direct_distance = d;
-    x->use_wp = x->context == AI_COOK_CARRY_NONE && d > CURVE_MIN && a->profile->curve_percent > 0;
+    x->use_wp = !touch_placement && x->context == AI_COOK_CARRY_NONE && d > CURVE_MIN && a->profile->curve_percent > 0;
     if (x->use_wp) {
         const float mx = (s->x + x->aim_x) * 0.5f, my = (s->y + x->aim_y) * 0.5f;
         const float bend = d * (float)random_between(a, a->profile->curve_percent / 2, a->profile->curve_percent) / 100.0f;
@@ -2218,7 +2432,21 @@ static void start_action(const AiCookWorld *w, int seat, ActKind kind, int slot,
 
 /* The cursor stops about COAST_FRAMES after the stick is released at the speed it had, and its speed only builds while
  * the stick stays pushed: push continuously, release one braking distance early, then correct with single taps. */
+void ai_cooking_set_touch(int enabled) {
+    touch_placement = enabled != 0;
+}
+
+
 static void steer(Agent *a, const AiCookSeat *s, float tx, float ty, int brake, AiCookInput *in) {
+    if (touch_placement) {
+        /* Touch: place the cursor on the point; the hover test sees it there from the next frame. */
+        a->moved = 0;
+        if (hypotf(tx - s->x, ty - s->y) <= 0.5f) return;
+        in->touch = 1;
+        in->touch_x = tx < -CURSOR_MAX_X ? -CURSOR_MAX_X : tx > CURSOR_MAX_X ? CURSOR_MAX_X : tx;
+        in->touch_y = ty < -CURSOR_MAX_Y ? -CURSOR_MAX_Y : ty > CURSOR_MAX_Y ? CURSOR_MAX_Y : ty;
+        return;
+    }
     if (a->moved) {
         const float mx = s->x - a->last_x, my = s->y - a->last_y;
         if (fabsf(a->last_sx) > 0.3f && fabsf(mx) > 0.5f) a->wrong_x = (mx > 0) != (a->last_sx > 0) ? a->wrong_x + 1 : 0;
@@ -2271,6 +2499,8 @@ static Result check_result(const AiCookWorld *w, int seat, const char **evidence
                                                       : RESULT_PENDING;
             return *evidence = "released toward a different cookware", RESULT_REJECTED;
         }
+        if (seat == order_seat && carry == AI_COOK_CARRY_NONE && food &&
+            (food->state == AI_COOK_FOOD_HELD || food->state == AI_COOK_FOOD_IN_COOKWARE)) return RESULT_PENDING;
         if (carry == AI_COOK_CARRY_NONE && (!food || food->state != AI_COOK_FOOD_RELEASED))
             return *evidence = "the cursor let go but the food did not go into the cookware", RESULT_REJECTED;
         return RESULT_PENDING;
@@ -2293,6 +2523,7 @@ static Result check_result(const AiCookWorld *w, int seat, const char **evidence
         if (p && p->linked == x->food_unit) return *evidence = "plate links the food", RESULT_CONFIRMED;
         const int other = plate_holding(w, x->food_unit);
         if (other >= 0) return *evidence = "the dish went onto another plate", RESULT_REJECTED;
+        if (seat == order_seat && carry == AI_COOK_CARRY_NONE) return RESULT_PENDING;
         if (carry != AI_COOK_CARRY_DISH) return *evidence = "the dish left the cursor without reaching the plate", RESULT_REJECTED;
         return RESULT_PENDING;
     }
@@ -2414,6 +2645,7 @@ static void action_confirmed(const AiCookWorld *w, int seat, const char *evidenc
         d->item = food ? food->item : a->planned_item[x->slot];
         d->level = cw ? cw->level : 0;
         d->level_frame = d->placed_frame = (int)w->frame;
+        if (seat == order_seat) order_last_start = a->now;
         d->pick_frame = a->pick_frame;
         d->can_stir = stirs_in_flow(a);
         d->est_best = ready_frames_mode(d->item, EST_BEST);
@@ -2842,6 +3074,19 @@ static void cancel_seasoning(const AiCookWorld *w, int seat, int slot) {
 
 static int point_ready(const AiCookWorld *w, int seat, const Action *x, int hover) {
     if (hover != x->hover_unit) return 0;
+    if (seat == order_seat && touch_placement && x->phase <= PH_SETTLE) {
+        const AiCookSeat *s = &w->seats[seat];
+        if (!s->active || s->press_latch) return 0;
+        const AiCookObject *target = ai_cooking_object_by_unit(w, x->target_unit);
+        if (x->kind == ACT_PICK_INGREDIENT || x->kind == ACT_PICK_SEASONING)
+            return target && target->state == AI_COOK_FOOD_HOVERED && !s->held;
+        if (x->kind == ACT_STIR || x->kind == ACT_REMOVE_DISH) {
+            const AiCookObject *station = ai_cooking_object_of(w, AI_COOK_STATION, x->pot);
+            if (s->held || !station || station->state == AI_COOK_STATION_PRESSED) return 0;
+        }
+        if (x->kind == ACT_APPLY_SEASONING)
+            return pot_settled(target) && x->slot >= 0 && target->linked == agents[seat].dish[x->slot].food_unit;
+    }
     if (x->kind == ACT_STIR && x->slot >= 0 && !stir_allowed(w, &agents[seat].dish[x->slot])) return 0;
     const int control = control_of(x->kind);
     const AiCookObject *station = control >= 0 ? ai_cooking_object_of(w, AI_COOK_STATION, x->pot) : NULL;
@@ -2865,7 +3110,13 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
         ++x->hover_changes;
     }
     x->last_hover = hover;
-    x->path_len += hypotf(s->x - x->prev_x, s->y - x->prev_y);
+    const int player_touch = touch_placement && seat == order_seat;
+    const float moved = hypotf(s->x - x->prev_x, s->y - x->prev_y);
+    if (player_touch && moved > 0.5f) {
+        x->hover_stable = 0;
+        x->arrive_frames = 0;
+    }
+    x->path_len += moved;
     x->prev_x = s->x, x->prev_y = s->y;
     if (x->phase == PH_MOVE || x->phase == PH_SEARCH) ++x->travel_frames;
     if (!x->moved_seen && (fabsf(s->x - x->start_x) > 0.5f || fabsf(s->y - x->start_y) > 0.5f)) {
@@ -2949,7 +3200,11 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
     switch (x->phase) {
     case PH_MOVE:
     case PH_SEARCH: {
-        if (x->hover_unit >= 0 && point_ready(w, seat, x, hover) && x->hover_stable >= HOVER_STABLE &&
+        if (x->frames > MOVE_LIMIT + search_budget(x->kind)) {
+            search_exhausted(w, seat, "target never became ready for touch");
+            return;
+        }
+        if (x->hover_unit >= 0 && point_ready(w, seat, x, hover) && (player_touch || x->hover_stable >= HOVER_STABLE) &&
             (distance_to(s, x->aim_x, x->aim_y) <= STOP_NEAR || x->hover_stable >= READY_PATIENCE || x->phase == PH_SEARCH)) {
             x->phase = PH_SETTLE;
             x->phase_frames = 0;
@@ -2958,8 +3213,9 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
                                                           : random_between(a, CARRY_SETTLE_MIN, CARRY_SETTLE_MAX);
             return;
         }
-        if (x->kind == ACT_CANCEL_OR_DROP && hover < 0 && (x->hover_stable >= HOVER_STABLE + 2 || distance_to(s, x->aim_x, x->aim_y) < DROP_ARRIVE)) {
+        if (x->kind == ACT_CANCEL_OR_DROP && hover < 0 && (x->hover_stable >= HOVER_STABLE + 2 || (!player_touch && distance_to(s, x->aim_x, x->aim_y) < DROP_ARRIVE))) {
             x->phase = PH_SETTLE;
+            x->phase_frames = 0;
             x->settle = 2;
             return;
         }
@@ -2968,10 +3224,7 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
             search_exhausted(w, seat, "the targeting budget ran out without the native hover");
             return;
         }
-        if (x->frames > MOVE_LIMIT + search_budget(x->kind)) {
-            search_exhausted(w, seat, "the native hover never reported the target");
-            return;
-        }
+
         if (!x->excess_logged && x->travel_frames > EXCESS_TRAVEL_FRAMES && x->path_len > 3.0f * x->direct_distance + 300.0f) {
             x->excess_logged = 1;
             Json j = {0};
@@ -2994,11 +3247,18 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
             if (distance_to(s, x->wp_x, x->wp_y) < 45.0f) x->use_wp = 0;
             else tx = x->wp_x, ty = x->wp_y;
         }
+        if (player_touch) {
+            tx = fminf(CURSOR_MAX_X, fmaxf(-CURSOR_MAX_X, tx));
+            ty = fminf(CURSOR_MAX_Y, fmaxf(-CURSOR_MAX_Y, ty));
+        }
         const float d = distance_to(s, tx, ty);
         if (d <= (x->phase == PH_SEARCH ? SEARCH_ARRIVE : ARRIVE)) {
-            if (x->phase == PH_MOVE && x->hover_unit >= 0 && point_ready(w, seat, x, hover)) return;
+            /* Native hover can lag behind a touch by several frames. Keep
+             * each candidate still until the game can report its own target. */
+            if (player_touch && ++x->arrive_frames < TOUCH_MISS_TIMEOUT) return;
+            if ((player_touch || x->phase == PH_MOVE) && x->hover_unit >= 0 && point_ready(w, seat, x, hover)) return;
             if (x->phase == PH_MOVE) {
-                if (++x->arrive_frames < ARRIVE_CHECK_FRAMES) return;
+                if (!player_touch && ++x->arrive_frames < ARRIVE_CHECK_FRAMES) return;
                 if (retarget_to_touch(w, a, x, seat, hover)) return;
                 Json j = {0};
                 jadd(&j, "expected_unit", "%d", x->hover_unit);
@@ -3018,6 +3278,7 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
                 jadd(&started, "search_points", "%d", x->search_count);
                 emit(seat, "TARGET_SEARCH_STARTED", &started, NULL);
             } else {
+                x->arrive_frames = 0;
                 ++x->search_index;
                 ++x->search_rounds;
             }
@@ -3027,12 +3288,12 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
         return;
     }
     case PH_SETTLE:
-        if (x->kind != ACT_CANCEL_OR_DROP && !point_ready(w, seat, x, hover)) {
+        if (!point_ready(w, seat, x, hover)) {
             x->phase = PH_MOVE;
             x->phase_frames = 0;
             return;
         }
-        if (--x->settle > 0) return;
+        if (!player_touch && --x->settle > 0) return;
         x->phase = PH_PRESS;
         x->phase_frames = 0;
         /* fall through */
@@ -3048,11 +3309,14 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
         if (x->kind == ACT_STIR) ++a->summary.stirs_attempted;
         if (x->kind == ACT_APPLY_SEASONING) ++a->summary.seasonings_attempted;
         Json j = {0};
-        jadd(&j, "hold_frames", "%d", x->hold_target);
+        if (player_touch) {
+            const AiCookObject *target = ai_cooking_object_by_unit(w, x->target_unit);
+            jadd(&j, "target_state", "%d", target ? target->state : -1);
+            jadd(&j, "wait_for_latch", "%d", 1);
+        } else jadd(&j, "hold_frames", "%d", x->hold_target);
         jadd(&j, "hover_unit", "%d", hover);
         jadd(&j, "cursor", "[%.1f,%.1f]", s->x, s->y);
-        emit(seat, "BUTTON_PRESS_REQUESTED", &j, "press on unit %d at (%.0f,%.0f), hold %d frames", hover, s->x, s->y,
-             x->hold_target);
+        emit(seat, "BUTTON_PRESS_REQUESTED", &j, "press on unit %d at (%.0f,%.0f)", hover, s->x, s->y);
         x->phase = PH_HELD;
         x->phase_frames = 0;
         return;
@@ -3064,16 +3328,45 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
             jadd(&j, "after_frames", "%d", x->hold);
             emit(seat, "BUTTON_PRESS_CONSUMED", &j, NULL);
         }
-        /* The game acts on the release edge, on whatever its hover reports then: a hover that moved away during the hold
-         * is waited out for a few frames instead of releasing onto another object. */
-        if (x->hold < x->hold_target ||
-            (x->kind != ACT_CANCEL_OR_DROP && !point_ready(w, seat, x, hover) && x->hold < x->hold_target + HOLD_EXTRA)) {
+        /* Release acts on the current native hover, not the object pressed. Keep
+         * the verified press point while waiting; an expired wait must not turn
+         * into a release on an unrelated ingredient or control. */
+        if ((player_touch && !x->latch_seen && x->hold >= HOLD_EXTRA) ||
+            (!point_ready(w, seat, x, hover) && x->hold >= x->hold_target + HOLD_EXTRA)) {
+            x->cancel_release = 1;
+            x->phase = PH_ABORT_MOVE;
+            x->phase_frames = 0;
+            x->hover_stable = 0;
+            x->hover_unit = -1;
+            recover(seat, "CANCEL_ON_EMPTY_TABLE", "hover changed during the hold; moving to verified empty table before releasing");
+            /* fall through to the held cancellation below */
+        } else if ((player_touch ? !x->latch_seen : x->hold < x->hold_target) ||
+                   (!point_ready(w, seat, x, hover))) {
             in->button = 1;
+            steer(a, s, x->press_x, x->press_y, 1, in);
             ++x->hold;
             return;
+        } else {
+            x->phase = PH_RELEASE;
+            x->phase_frames = 0;
         }
-        x->phase = PH_RELEASE;
-        x->phase_frames = 0;
+        /* fall through */
+    case PH_ABORT_MOVE:
+        if (x->phase == PH_ABORT_MOVE) {
+            /* Corners are candidates only: both position and native empty hover
+             * must agree before any release. Try another corner if occupied. */
+            static const float empty_points[4][2] = {{560, 300}, {-560, 300}, {-560, -300}, {560, -300}};
+            const int candidate = (x->phase_frames / (2 * FPS)) % 4;
+            const float tx = empty_points[candidate][0], ty = empty_points[candidate][1];
+            if (hover >= 0 || x->hover_stable < HOVER_STABLE || distance_to(s, tx, ty) > ARRIVE + 1.0f) {
+                in->button = 1;
+                steer(a, s, tx, ty, 1, in);
+                ++x->hold;
+                return;
+            }
+            x->phase = PH_RELEASE;
+            x->phase_frames = 0;
+        }
         /* fall through */
     case PH_RELEASE: {
         in->button = 0;
@@ -3081,6 +3374,7 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
         jadd(&j, "held_frames", "%d", x->hold);
         jadd(&j, "hover_unit", "%d", hover);
         jadd(&j, "hover_matches", "%d", point_ready(w, seat, x, hover));
+        jadd(&j, "cancelled_on_empty_table", "%d", x->cancel_release);
         emit(seat, "BUTTON_RELEASE_REQUESTED", &j, NULL);
         x->phase = PH_CONFIRM;
         x->phase_frames = 0;
@@ -3093,6 +3387,14 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
             jadd(&j, "after_frames", "%d", x->phase_frames);
             emit(seat, "BUTTON_RELEASE_CONSUMED", &j, NULL);
         }
+        if (player_touch && s->press_latch) {
+            if (x->phase_frames > action_timeout(x->kind)) action_failed(w, seat, "confirm latch did not clear", 0);
+            return;
+        }
+        if (x->cancel_release && x->phase_frames >= 2 && !s->press_latch) {
+            action_failed(w, seat, "hover changed during hold; release cancelled on empty table", 0);
+            return;
+        }
         const char *evidence = NULL;
         const Result r = check_result(w, seat, &evidence);
         if (r == RESULT_CONFIRMED) {
@@ -3100,7 +3402,16 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
             return;
         }
         if (r == RESULT_REJECTED) {
-            action_failed(w, seat, evidence, x->kind == ACT_PICK_INGREDIENT || x->kind == ACT_PICK_SEASONING);
+            int avoid_target = x->kind == ACT_PICK_INGREDIENT || x->kind == ACT_PICK_SEASONING;
+            int carried_unit = -1;
+            /* A release that picked a different object is a cursor/input failure,
+             * not evidence that the intended ingredient is inaccessible. Otherwise
+             * repeated wrong pickups blacklist the requested food until the order
+             * watchdog expires, even after resolve_carry has put the wrong item down. */
+            if (avoid_target && ai_cooking_seat_carry(w, seat, &carried_unit) != AI_COOK_CARRY_NONE &&
+                carried_unit != x->target_unit)
+                avoid_target = 0;
+            action_failed(w, seat, evidence, avoid_target);
             return;
         }
         if (x->phase_frames > action_timeout(x->kind))
@@ -3113,6 +3424,7 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
 
 static int resolve_slot(int seat, const AiCookFlowStep *step) {
     Agent *a = &agents[seat];
+    if (seat == order_seat) return order_slot;
     if (step->slot == AI_COOK_SLOT_FIRST || step->slot == AI_COOK_SLOT_SECOND) return step->slot;
     if (a->bound_closest < 0 || !dish_active(&a->dish[a->bound_closest])) {
         int best = -1;
@@ -3176,7 +3488,7 @@ static int plates_unknown(const AiCookWorld *w) {
     float x, y;
     for (int s = 0; s < AI_COOK_SEATS; ++s) {
         const AiCookObject *p = ai_cooking_object_of(w, AI_COOK_PLATE, s);
-        if (p && seat_present(w, s) && !ai_cooking_learned_point(p->unit, AI_COOK_CARRY_DISH, &x, &y) &&
+        if (p && seat_present(w, s) && !p->positioned && !ai_cooking_learned_point(p->unit, AI_COOK_CARRY_DISH, &x, &y) &&
             !ai_cooking_learned_point(p->unit, AI_COOK_CARRY_NONE, &x, &y))
             return 1;
     }
@@ -3191,10 +3503,22 @@ static void wait_opportunity(const AiCookWorld *w, int seat, int pot, AiCookInpu
     (void)pot;
     a->surveying = 0;
     if (ai_cooking_seat_carry(w, seat, NULL) != AI_COOK_CARRY_NONE) return;
-    if (own_plate_eat_ready(w, seat)) {
+    if (seat != order_seat && own_plate_eat_ready(w, seat)) {
         const AiCookObject *p = ai_cooking_object_of(w, AI_COOK_PLATE, seat);
         start_action(w, seat, ACT_EAT, -1, p->unit, -1, seat, 0, "own plate is ready to eat");
         return;
+    }
+    /* The stir control appears only while the cursor is on the cookware (it is then in state 0): wait on the cookware of
+     * the dish that still takes a stir, at the centre of the rectangle the camp's hover test uses. */
+    for (int k = 0; k < SLOTS; ++k) {
+        const Dish *d = &a->dish[k];
+        if (!(d->phase == DISH_COOKING && d->can_stir && d->level >= 1 && d->level <= 2 && !(d->stirred_levels >> d->level & 1)))
+            continue;
+        const AiCookObject *c = ai_cooking_object_of(w, AI_COOK_COOKWARE, d->pot);
+        if (c && c->positioned) {
+            if (distance_to(s, c->touch_x, c->touch_y) > SEARCH_ARRIVE) steer(a, s, c->touch_x, c->touch_y, 1, in);
+            return;
+        }
     }
     if (!plates_unknown(w) || stir_pending(a)) return;
     Action route;
@@ -3263,6 +3587,13 @@ static int resolve_carry(const AiCookWorld *w, int seat, int enabled) {
     if (a->carry_since < 0) a->carry_since = a->now;
     const AiCookFlowStep *st = &a->profile->steps[a->pc];
     const int slot = resolve_slot(seat, st);
+    if (seat == order_seat && carry == AI_COOK_CARRY_FOOD) {
+        const AiCookObject *food = ai_cooking_object_by_unit(w, unit);
+        if (!food || food->item != order_item) {
+            start_action(w, seat, ACT_CANCEL_OR_DROP, -1, unit, -1, -1, 0, "wrong ingredient for player order");
+            return 1;
+        }
+    }
     if (enabled && !carried_too_long(a)) {
         if (carry == AI_COOK_CARRY_FOOD && st->op == AI_COOK_OP_PLACE_INGREDIENT) return 0;
         if (carry == AI_COOK_CARRY_SEASONING && st->op == AI_COOK_OP_APPLY_SEASONING) return 0;
@@ -3330,6 +3661,7 @@ static int resolve_carry(const AiCookWorld *w, int seat, int enabled) {
 }
 
 static void goto_step(Agent *a, AiCookOp op, int slot) {
+    if (a->profile == ai_cook_order_profile()) slot = -1; /* order_slot selects the dish at runtime */
     for (int i = 0; i < a->profile->step_count; ++i)
         if (a->profile->steps[i].op == op && (slot < 0 || a->profile->steps[i].slot == slot)) {
             a->pc = i;
@@ -3657,8 +3989,20 @@ serve:;
                  a->planned_recipient, 1, "flow step");
 }
 
+static void order_finish(int state, const char *reason);
+static void order_publish(int state);
+
 static void step_repeat(const AiCookWorld *w, int seat) {
     Agent *a = &agents[seat];
+    if (seat == order_seat) {
+        if (active_dishes(a) && ai_cooking_seat_carry(w, seat, NULL) == AI_COOK_CARRY_NONE) {
+            goto_step(a, AI_COOK_OP_MONITOR_COOKING, -1);
+            return;
+        }
+        if (order_delivered) order_finish(AI_COOK_ORDER_DONE, "served");
+        else order_finish(AI_COOK_ORDER_FAILED, "delivery unconfirmed");
+        return;
+    }
     if (active_dishes(a) && ai_cooking_seat_carry(w, seat, NULL) == AI_COOK_CARRY_NONE) {
         a->bound_closest = -1;
         goto_step(a, AI_COOK_OP_MONITOR_COOKING, -1);
@@ -3721,7 +4065,8 @@ static void run_step(const AiCookWorld *w, int seat, AiCookInput *in) {
         a->step_begun = 1;
         step_event(seat, "FLOW_STEP_STARTED", ai_cook_op_name(st->op));
     }
-    if ((st->op == AI_COOK_OP_RESERVE_COOKWARE || st->op == AI_COOK_OP_SELECT_INGREDIENT) && gourmet_holds(w, seat)) {
+    if ((st->op == AI_COOK_OP_RESERVE_COOKWARE || st->op == AI_COOK_OP_SELECT_INGREDIENT) && seat != order_seat &&
+        gourmet_holds(w, seat)) {
         blocked(a, seat, "waiting for the Gourmet Cook's first recipe");
         return;
     }
@@ -3807,6 +4152,10 @@ static void print_flow(int seat) {
 
 void ai_cooking_begin(const AiCookCamp *camp, const AiCookWorld *world) {
     memset(agents, 0, sizeof(agents));
+    if (order_seat >= 0) order_reason = "camp ended", order_publish(AI_COOK_ORDER_FAILED);
+    order_seat = -1;
+    atomic_store(&order_request, 0);
+    atomic_store(&order_public_count, 0);
     driven = 0;
     served_any = 0;
     corr_next = 0;
@@ -3968,15 +4317,229 @@ void ai_cooking_describe(const AiCookWorld *w, int seat, char *text, size_t size
              kDishNames[a->dish[1].phase], a->dish[1].pot, a->blocker ? a->blocker : "-");
 }
 
+_Static_assert(AI_COOK_INGREDIENT_COUNT * 2 < 128 && SLOTS * 7 < 32, "packed order capacity");
+void ai_cooking_order(int item, int variant) {
+    const int valid = item >= AI_COOK_FIRST_INGREDIENT && item < AI_COOK_FIRST_INGREDIENT + AI_COOK_INGREDIENT_COUNT;
+    if (!valid) { atomic_store(&order_request, -1); return; }
+    int pending = atomic_load(&order_request);
+    const int code = 1 + (item - AI_COOK_FIRST_INGREDIENT) * 2 + !!variant;
+    while (pending >= 0) {
+        int n = 0;
+        for (int q = pending; q; q >>= 7) ++n;
+        if (n + atomic_load(&order_public_count) >= SLOTS) return;
+        if (atomic_compare_exchange_weak(&order_request, &pending, pending | (code << (7 * n)))) return;
+    }
+}
+
+int ai_cooking_order_count(void) {
+    return atomic_load(&order_public_count);
+}
+
+int ai_cooking_order_status(int *item, int *variant, const char **reason) {
+    if (item) *item = atomic_load(&order_public_item);
+    if (variant) *variant = atomic_load(&order_public_variant);
+    if (reason) *reason = order_reason;
+    return atomic_load(&order_public);
+}
+
+int ai_cooking_order_phase(int *level) {
+    if (level) *level = atomic_load(&order_public_level);
+    return atomic_load(&order_public_phase);
+}
+
+static void order_publish(int state) {
+    if (state == AI_COOK_ORDER_RUNNING) atomic_store(&order_public_phase, 0), atomic_store(&order_public_level, 0);
+    atomic_store(&order_public_item, order_item);
+    atomic_store(&order_public_variant, order_variant);
+    atomic_store(&order_public_count, state == AI_COOK_ORDER_RUNNING ? order_count : 0);
+    atomic_store(&order_public, state);
+}
+
+static void order_finish(int state, const char *reason) {
+    if (order_seat < 0) return;
+    Agent *a = &agents[order_seat];
+    Json j = {0};
+    jadd(&j, "item", "%d", order_item);
+    jadd(&j, "variant", "%d", order_variant);
+    jstr(&j, "result", reason);
+    jadd(&j, "frames", "%d", order_frames);
+    emit(order_seat, "PLAYER_ORDER_END", &j, "player order item %d %s: %s after %d frames (%s)", order_item,
+         order_variant ? "pot" : "pan", reason, order_frames, a->blocker ? a->blocker : "-");
+    finish_action(a);
+    a->profile = NULL;
+    order_seat = -1;
+    order_reason = reason;
+    order_publish(state);
+}
+
+static void order_begin(const AiCookWorld *w, int item, int variant) {
+    order_item = item;
+    order_variant = variant;
+    const int seat = w->seats[0].kind == AI_COOK_SEAT_HUMAN && w->seats[0].has_cursor ? 0 : -1;
+    int remote = 0;
+    for (int s = 0; s < AI_COOK_SEATS; ++s) remote |= w->seats[s].kind == AI_COOK_SEAT_REMOTE;
+    if (seat < 0 || !w->playing || remote) {
+        order_reason = remote ? "online camp" : seat < 0 ? "no player cursor" : "not cooking now";
+        order_publish(AI_COOK_ORDER_FAILED);
+        return;
+    }
+    /* The order always cooks. A meal still on 1P's plate is eaten up meanwhile; if 1P's plate is not free when the dish
+     * is ready, it goes to another free plate. */
+    const AiCookObject *plate = ai_cooking_object_of(w, AI_COOK_PLATE, seat);
+    const int meal_on_plate = plate && plate->linked >= 0 && plate->bites > 0;
+    Agent *a = &agents[seat];
+    memset(a, 0, sizeof(*a));
+    a->summary.profile = -1;
+    a->preferred_pot = a->last_pot = a->last_recipient = a->planned_recipient = a->bound_closest = -1;
+    a->carry_since = a->plate_ready_since = -1;
+    a->last_item = a->last_fault_unit = -1;
+    for (int s = 0; s < SLOTS; ++s) {
+        release_slot(a, s);
+        a->reserved_pot[s] = a->planned_unit[s] = -1;
+    }
+    a->sign_x = a->sign_y = 1.0f;
+    a->second_logged = a->time_logged = -SECOND_LOG_FRAMES;
+    a->profile_id = 1; /* the Host Helper's recipe weights */
+    a->profile = ai_cook_order_profile();
+    a->rng = ai_cook_stream(camp_seed, 0x51u + (uint32_t)seat);
+    a->wait = 2;
+    order_seat = seat;
+    order_count = 1;
+    order_slot = order_done = 0;
+    order_last_plate = meal_on_plate ? plate->linked : -1;
+    order_last_start = -10000;
+    memset(order_retry, 0, sizeof(order_retry));
+    order_items[0] = item;
+    order_variants[0] = variant;
+    order_delivered = 0;
+    order_blocked_frames = order_frames = 0;
+    order_reason = NULL;
+    Json j = {0};
+    jadd(&j, "item", "%d", item);
+    jadd(&j, "variant", "%d", variant);
+    emit(seat, "PLAYER_ORDER_START", &j, "player order: item %d in the %s", item, variant ? "cooking pot" : "frying pan");
+    order_publish(AI_COOK_ORDER_RUNNING);
+}
+
+/* Ends an order that cannot go on: the seat changed, the camp stopped, or the flow has waited too long. */
+static void order_watch(const AiCookWorld *w) {
+    if (order_seat < 0) return;
+    const AiCookSeat *s = &w->seats[order_seat];
+    const Agent *a = &agents[order_seat];
+    if (s->kind != AI_COOK_SEAT_HUMAN || !s->has_cursor) { order_finish(AI_COOK_ORDER_FAILED, "no player cursor"); return; }
+    if (!w->playing && w->frames_left <= 0) { order_finish(AI_COOK_ORDER_FAILED, "camp ended"); return; }
+    if (!w->playing) return;
+    ++order_frames;
+    /* Waiting for the cookware is the game's time, not a blocked order: only count waits with no dish cooking. */
+    const int cooking = active_dishes(a) > 0;
+    order_blocked_frames = a->act.kind == ACT_NONE && a->blocker && !cooking ? order_blocked_frames + 1 : 0;
+    int level = 0;
+    for (int slot = 0; slot < SLOTS; ++slot)
+        if (dish_active(&a->dish[slot]) && a->dish[slot].level > level) level = a->dish[slot].level;
+    const int carrying = ai_cooking_seat_carry(w, order_seat, NULL) == AI_COOK_CARRY_DISH;
+    if (order_count > 1) level = a->dish[order_slot].level > 0 ? a->dish[order_slot].level : 0;
+    atomic_store(&order_public_phase, carrying ? 2 : dish_active(&a->dish[order_slot]) ? 1 : 0);
+    atomic_store(&order_public_level, level);
+    if (order_blocked_frames > (a->pc <= 1 ? 4 : 20) * FPS)
+    {
+        order_finish(AI_COOK_ORDER_FAILED, a->pc <= 1 ? "no ingredient or cookware" : "stuck");
+        return;
+    }
+    int limit = 45 * FPS;
+    for (int i = 0; i < order_count; ++i) {
+        const AiCookFood *f = food_of(order_items[i]);
+        limit += f ? f->total_frames : 900;
+    }
+    if (order_frames > limit) { order_finish(AI_COOK_ORDER_FAILED, "timeout"); return; }
+}
+
+static void focus_order(Agent *a, int slot, AiCookOp op) {
+    if (slot != order_slot) a->step_failures = 0;
+    order_slot = slot;
+    order_item = order_items[slot];
+    order_variant = order_variants[slot];
+    atomic_store(&order_public_item, order_item);
+    atomic_store(&order_public_variant, order_variant);
+    goto_step(a, op, -1);
+}
+
+/* Switch dishes only with an empty hand and no press or confirmation in flight.
+ * The native dish state, including seasoning in transit, stays with its slot. */
+static void schedule_orders(const AiCookWorld *w, int seat, AiCookInput *in) {
+    Agent *a = &agents[seat];
+    if (order_delivered) {
+        order_finish(AI_COOK_ORDER_DONE, "served");
+        return;
+    }
+    const AiCookObject *plate = ai_cooking_object_of(w, AI_COOK_PLATE, seat);
+    const char *why = NULL;
+    const int free_plate = choose_recipient_ranked(w, seat, 1) >= 0;
+    int lift = -1, stir = -1, season = -1;
+    for (int i = 0; i < order_count; ++i) {
+        Dish *d = &a->dish[i];
+        if (!dish_active(d)) continue;
+        if (free_plate && d->phase >= DISH_READY_FOR_REMOVAL && removal_allowed(w, d) &&
+            !backed_off(a, ACT_REMOVE_DISH, d->pot) &&
+            (lift < 0 || dish_deadline(d) < dish_deadline(&a->dish[lift]))) lift = i;
+        if (stir_allowed(w, d) && !backed_off(a, ACT_STIR, d->pot) &&
+            (stir < 0 || d->level_frame < a->dish[stir].level_frame)) stir = i;
+        if (seasoning_candidate(w, seat, d) &&
+            (season < 0 || d->seasonings < a->dish[season].seasonings)) season = i;
+    }
+    a->blocker = NULL;
+    if (lift >= 0) focus_order(a, lift, AI_COOK_OP_REMOVE_DISH);
+    else if (stir >= 0) focus_order(a, stir, AI_COOK_OP_MONITOR_COOKING);
+    else if (plate && plate->linked >= 0 && plate->linked == order_last_plate &&
+             plate->state == AI_COOK_PLATE_EAT_READY && plate->bites > 0 && !backed_off(a, ACT_EAT, 100 + seat)) {
+        start_action(w, seat, ACT_EAT, -1, plate->unit, -1, seat, 0, "clear own previous order for next serving");
+        return;
+    } else if (season >= 0) focus_order(a, season, AI_COOK_OP_PICK_SEASONING);
+    else {
+        /* Stagger starts to leave time for three bites on the single player plate. */
+        if (!active_dishes(a) || a->now - order_last_start >= EAT_FIRST_BITE_FRAMES + 2 * 64) {
+            for (int i = 0; i < order_count; ++i) {
+                if ((order_done >> i & 1) || dish_active(&a->dish[i]) || order_retry[i] > a->now) continue;
+                focus_order(a, i, AI_COOK_OP_RESERVE_COOKWARE);
+                if (feasible_new_dish(w, a) && plan_recipe(w, seat, i, -1, &why)) {
+                    focus_order(a, i, AI_COOK_OP_PICK_INGREDIENT);
+                    run_step(w, seat, in);
+                    return;
+                }
+                order_retry[i] = a->now + 30;
+            }
+        }
+        blocked(a, seat, active_dishes(a) ? "waiting for cookware or plate" : "waiting for ingredient or cookware");
+        wait_opportunity(w, seat, -1, in);
+        return;
+    }
+    run_step(w, seat, in);
+}
+
 void ai_cooking_frame(const AiCookWorld *world, int enabled, AiCookInput out[AI_COOK_SEATS]) {
     memset(out, 0, sizeof(AiCookInput) * AI_COOK_SEATS);
     unsigned mask = 0;
     cur = world;
     ai_cooking_learn_hover(world);
     watch_plates(world);
+    const int request = atomic_exchange(&order_request, 0);
+    if (request < 0) order_finish(AI_COOK_ORDER_CANCELLED, "cancelled");
+    for (int q = request; q > 0; q >>= 7) {
+        const int code = (q & 127) - 1;
+        const int item = AI_COOK_FIRST_INGREDIENT + code / 2;
+        if (order_seat < 0) {
+            order_begin(world, item, code & 1);
+            if (order_seat < 0) break;
+        } else if (order_count < SLOTS) {
+            order_items[order_count] = item;
+            order_variants[order_count++] = code & 1;
+            order_delivered = 0;
+            atomic_store(&order_public_count, order_count);
+        }
+    }
+    order_watch(world);
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
         const AiCookSeat *h = &world->seats[seat];
-        if (h->kind != AI_COOK_SEAT_HUMAN) continue;
+        if (!player_seat(world, seat)) continue;
         const int moved = hypotf(h->x - human_last_x[seat], h->y - human_last_y[seat]) > 1.0f || h->held;
         human_idle_frames[seat] = moved ? 0 : human_idle_frames[seat] + 1;
         human_last_x[seat] = h->x, human_last_y[seat] = h->y;
@@ -3984,7 +4547,9 @@ void ai_cooking_frame(const AiCookWorld *world, int enabled, AiCookInput out[AI_
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
         Agent *a = &agents[seat];
         const AiCookSeat *s = &world->seats[seat];
-        if (!a->profile || s->kind != AI_COOK_SEAT_AI || !s->has_cursor) continue;
+        if (!a->profile || (s->kind != AI_COOK_SEAT_AI && seat != order_seat) || !s->has_cursor) continue;
+        const int ordered = seat == order_seat ? seat : -1;
+        const int on = enabled || ordered >= 0; /* an order runs whatever the companions' setting */
         if (!world->playing) {
             if (a->act.kind != ACT_NONE && a->act.phase <= PH_SETTLE) finish_action(a);
             continue;
@@ -3995,7 +4560,7 @@ void ai_cooking_frame(const AiCookWorld *world, int enabled, AiCookInput out[AI_
         a->pos_x = s->x, a->pos_y = s->y, a->moved_once = 1;
         for (int slot = 0; slot < SLOTS; ++slot) sync_dish(world, seat, slot);
         const AiCookCarry carry = ai_cooking_seat_carry(world, seat, NULL);
-        if (!enabled && carry == AI_COOK_CARRY_NONE && (a->act.kind == ACT_NONE || a->act.phase <= PH_SETTLE)) {
+        if (!on && carry == AI_COOK_CARRY_NONE && (a->act.kind == ACT_NONE || a->act.phase <= PH_SETTLE)) {
             finish_action(a);
             continue;
         }
@@ -4004,15 +4569,22 @@ void ai_cooking_frame(const AiCookWorld *world, int enabled, AiCookInput out[AI_
             run_action(world, seat, &out[seat]);
         } else if (a->wait > 0) {
             --a->wait;
-        } else if (!resolve_carry(world, seat, enabled) && enabled) {
+        } else if (!resolve_carry(world, seat, on) && on) {
             a->blocker = NULL;
-            run_step(world, seat, &out[seat]);
+            if (seat == order_seat && carry == AI_COOK_CARRY_NONE)
+                schedule_orders(world, seat, &out[seat]);
+            else run_step(world, seat, &out[seat]);
         }
         if (a->act.kind == ACT_NONE && carry == AI_COOK_CARRY_NONE) {
             ++a->idle_by[idle_kind(a)];
             if (!active_dishes(a)) ++a->summary.idle_frames;
         }
-        if (enabled) watch_progress(world, seat);
+        if (on && a->profile) watch_progress(world, seat);
+        if (seat == ordered && order_seat < 0) {
+            /* the order ended this frame: the cursor is the player's again */
+            mask &= ~(1u << seat);
+            out[seat] = (AiCookInput){0};
+        }
     }
     watch_pots(world);
     driven = mask;

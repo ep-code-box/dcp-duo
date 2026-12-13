@@ -28,6 +28,7 @@ namespace fs = std::filesystem;
 namespace {
 
 int g_checks = 0, g_failures = 0;
+fs::path g_native_pad_output;
 #define CHECK(condition)                                             \
     do {                                                             \
         ++g_checks;                                                  \
@@ -416,6 +417,7 @@ struct Model {
     float speed[4] = {};
     int run[4] = {};
     AiCookInput history[4][2] = {};
+    int stirs_by_item[256]{}, seasoning_by_item[256]{}, served_level[256]{};
     int stir_wasted = 0, sub14_stir = 0, sub4 = 0, sub14_remove = 0, sub5 = 0, sub6 = 0;
     int prev_button[4] = {};
     int next_unit = 200;
@@ -430,8 +432,21 @@ struct Model {
     int decline_lifts = 0;    // the next lift clicks are accepted by the handler but the game lifts nothing
     bool plate_hover_states = false; // an empty plate shows 0 under a cursor and 1 afterwards, as in capture 697
     int unreachable_unit = -1;       // an ingredient the native hover never reports
+    bool rect_hover = false;         // food hover by hover rectangles; where they overlap the higher unit wins
     std::map<int, std::pair<float, float>> food_home;
     std::vector<int> picked_items;
+    int wrong_pickups_left = 0, wrong_pickups_injected = 0;
+    int wrong_pickup_drops = 0;
+    int injected_carry_unit = -1;
+    bool wrong_food = false, redirect_plate = false;
+    int held_hover_fault_frames = 0, held_hover_fault_injected = 0;
+    bool require_hover_for_stir = false;
+    int hoverDelay = 0, delayedFrames = 0, previousHover = -1, delayedPresses = 0;
+    int animationGap = 0, blockedFrames = 0, prematurePresses = 0;
+    int foodBusy = 0, latchDelay = 0, earlyReleases = 0, foodWaited = 0;
+    int first_level_frames = 180; // the game's slower foods stay at level 0 far longer
+
+    bool held_hover_fault_carry_food = false;
 
     uint64_t next_address = 0x200000u;
 
@@ -546,7 +561,16 @@ struct Model {
             for (int c = 0; c < 2; ++c)
                 if (InControl(station->control[c], s.x, s.y)) best = station->unit, best_d = 0.0f;
         }
-        if (carry == AI_COOK_CARRY_NONE)
+        if (carry == AI_COOK_CARRY_NONE && rect_hover) {
+            int top = -1;
+            for (int i = 0; i < w.object_count; ++i) {
+                const AiCookObject& o = w.objects[i];
+                if (o.group == AI_COOK_FOOD && o.has_rect && (o.state == AI_COOK_IDLE || o.state == AI_COOK_FOOD_HOVERED) &&
+                    s.x >= o.rect[0] && s.x <= o.rect[2] && s.y >= o.rect[1] && s.y <= o.rect[3] && o.unit > top)
+                    top = o.unit;
+            }
+            if (top >= 0) best = top, best_d = 0.0f;
+        } else if (carry == AI_COOK_CARRY_NONE)
             for (int i = 0; i < w.object_count; ++i) {
                 const AiCookObject& o = w.objects[i];
                 if (o.group == AI_COOK_FOOD && o.unit != unreachable_unit && (o.state == AI_COOK_IDLE || o.state == AI_COOK_FOOD_HOVERED))
@@ -564,7 +588,21 @@ struct Model {
         int carried = -1;
         const AiCookCarry carry = ai_cooking_seat_carry(&w, seat, &carried);
         AiCookObject* h = Unit(hover);
-        if (carry == AI_COOK_CARRY_NONE && h && h->group == AI_COOK_FOOD && h->state == AI_COOK_IDLE) {
+        if (carry == AI_COOK_CARRY_NONE && h && h->group == AI_COOK_FOOD && (h->state == AI_COOK_IDLE || h->state == AI_COOK_FOOD_HOVERED)) {
+            // Capture 080: intended food 365, but the release picked seasoning 372.
+            // Inject at the native-result boundary, rather than telling the planner it succeeded.
+            if (wrong_pickups_left > 0 && !ai_cooking_is_seasoning(h->item)) {
+                for (int i = 0; i < w.object_count; ++i) {
+                    AiCookObject& candidate = w.objects[i];
+                    if (candidate.group == AI_COOK_FOOD && candidate.state == AI_COOK_IDLE && (wrong_food ? candidate.item == 124 : ai_cooking_is_seasoning(candidate.item))) {
+                        h = &candidate;
+                        injected_carry_unit = h->unit;
+                        --wrong_pickups_left;
+                        ++wrong_pickups_injected;
+                        break;
+                    }
+                }
+            }
             h->state = AI_COOK_FOOD_HELD;
             s.held = h->address;
             picked_items.push_back(h->item);
@@ -583,12 +621,17 @@ struct Model {
             } else if (carry == AI_COOK_CARRY_SEASONING && h->linked >= 0) {
                 food->state = AI_COOK_FOOD_RELEASED;
                 food->target = h->unit;
+                if (auto* dish = Unit(h->linked)) ++seasoning_by_item[dish->item & 255];
                 Timer(food) = 80;
                 s.held = 0;
             }
         } else if ((carry == AI_COOK_CARRY_FOOD || carry == AI_COOK_CARRY_SEASONING) && !(h && h->group == AI_COOK_COOKWARE)) {
             // Letting go away from any cookware puts the object down where it was (capture 697: a dropped seasoning).
             Unit(carried)->state = AI_COOK_IDLE;
+            if (carried == injected_carry_unit) {
+                ++wrong_pickup_drops;
+                injected_carry_unit = -1;
+            }
             s.held = 0;
         } else if (h && h->group == AI_COOK_STATION) {
             // The station handler's own order: level above 0, nothing carried, stir control below level 3, remove control.
@@ -611,6 +654,7 @@ struct Model {
             if (stir && pot->state == AI_COOK_POT_HIGHLIGHTED) {
                 pot->state = AI_COOK_POT_STIRRING;
                 Timer(pot) = 107;
+                ++stirs_by_item[Unit(pot->linked)->item & 255];
                 ++sub4;
             } else if (!stir && decline_lifts > 0) {
                 --decline_lifts;
@@ -629,7 +673,9 @@ struct Model {
             AiCookObject* pot = Of(AI_COOK_COOKWARE, carrier->index);
             if (h && h->group == AI_COOK_PLATE) ai_cooking_native_click(seat, AI_COOK_PLATE, h->index, h->linked < 0 ? "SERVE" : "plate already holds food", h->linked < 0, s.x, s.y);
             if (h && h->group == AI_COOK_PLATE && h->linked < 0) {
+                served_level[Unit(carried)->item & 255] = pot->level;
                 ++sub6;
+                if (redirect_plate) h = Of(AI_COOK_PLATE, 1);
                 h->linked = carried;
                 h->state = AI_COOK_PLATE_FILLED;
                 h->bites = 3;
@@ -667,9 +713,13 @@ struct Model {
             } else if (o.group == AI_COOK_COOKWARE && o.linked >= 0) {
                 if (o.state == AI_COOK_POT_PLACED && ++t >= 30) o.state = AI_COOK_POT_COOKING, t = 0;
                 else if (o.state == AI_COOK_POT_STIRRING && --t <= 0) o.state = AI_COOK_POT_COOKING, ++o.level, t = 0;
-                else if (o.state == AI_COOK_POT_COOKING && o.level == 0 && ++t >= 180) ++o.level, t = 0;
-                else if (o.state == AI_COOK_POT_COOKING && (o.level == 1 || o.level == 2) && ++t >= kStirReadyFrames)
-                    o.state = AI_COOK_POT_HIGHLIGHTED, t = 0;
+                else if (o.state == AI_COOK_POT_COOKING && o.level == 0 && ++t >= first_level_frames) ++o.level, t = 0;
+                else if (o.state == AI_COOK_POT_COOKING && (o.level == 1 || o.level == 2) && ++t >= kStirReadyFrames) {
+                    if (!require_hover_for_stir || w.seats[0].hover_unit == Of(AI_COOK_STATION, o.index)->unit ||
+                        std::hypot(w.seats[0].x - o.touch_x, w.seats[0].y - o.touch_y) < 48.0f)
+                        o.state = AI_COOK_POT_HIGHLIGHTED, t -= kStirReadyFrames;
+                    else if (t >= kLevelFrames) ++o.level, t = 0;
+                }
                 else if (o.state == AI_COOK_POT_HIGHLIGHTED && ++t >= kLevelFrames - kStirReadyFrames)
                     o.state = AI_COOK_POT_COOKING, ++o.level, t = 0;
                 else if (o.state == AI_COOK_POT_COOKING && o.level == 3 && ++t >= kLevelFrames) ++o.level, t = 0;
@@ -707,6 +757,15 @@ struct Model {
 
     void Move(int seat, const AiCookInput& in) {
         AiCookSeat& s = w.seats[seat];
+        if (in.touch) {
+            // A placed cursor is where it was put; the stick in flight is lost with it.
+            s.x = std::clamp(in.touch_x, -620.0f, 620.0f);
+            s.y = std::clamp(in.touch_y, -340.0f, 340.0f);
+            history[seat][0] = history[seat][1] = AiCookInput{};
+            speed[seat] = 0;
+            run[seat] = 0;
+            return;
+        }
         // The cursor acts on the stick two frames late, builds speed only while it stays pushed and stops when it is
         // released (measured in capture 696).
         AiCookInput applied = history[seat][1];
@@ -729,6 +788,41 @@ struct Model {
         --w.frames_left;
         w.playing = w.frames_left > 0;
         for (int s = 0; s < 4; ++s) w.seats[s].hover_unit = w.seats[s].has_cursor ? Hover(s) : -1;
+        // Capture 101: the cursor moves before the game updates its hover.
+        if (delayedFrames > 0) w.seats[0].hover_unit = previousHover;
+        // The same station ID can cover two controls. Simulate a busy station
+        // while its previous click is still animating, even when the ID matches.
+        if (hoverDelay) {
+            for (int k = 0; k < 4; ++k) {
+                auto* station = Of(AI_COOK_STATION, k);
+                station->state = delayedFrames ? AI_COOK_STATION_PRESSED : AI_COOK_STATION_HOVERED;
+            }
+        }
+        if (blockedFrames > 0) w.seats[0].hover_unit = -1;
+        // A stale native hover changes to seasoning while the order holds confirm.
+        if (prev_button[0] && held_hover_fault_frames > 0 &&
+            (!held_hover_fault_carry_food || ai_cooking_seat_carry(&w, 0, nullptr) == AI_COOK_CARRY_FOOD)) {
+            w.seats[0].hover_unit = 147;
+            --held_hover_fault_frames;
+            ++held_hover_fault_injected;
+        }
+        if (w.seats[0].kind == AI_COOK_SEAT_HUMAN) {
+            for (int i = 0; i < w.object_count; ++i) {
+                auto& food = w.objects[i];
+                if (food.group != AI_COOK_FOOD || (food.state != AI_COOK_IDLE && food.state != AI_COOK_FOOD_HOVERED)) continue;
+                food.state = w.seats[0].hover_unit == food.unit ? AI_COOK_FOOD_HOVERED : AI_COOK_IDLE;
+            }
+        }
+        bool busyFood = false;
+        if (foodBusy > 0) {
+            auto* food = Unit(w.seats[0].hover_unit);
+            if (food && food->group == AI_COOK_FOOD && food->state == AI_COOK_FOOD_HOVERED) {
+                food->state = AI_COOK_IDLE;
+                busyFood = true;
+                --foodBusy;
+                ++foodWaited;
+            }
+        }
         if (plate_hover_states)
             for (int i = 0; i < w.object_count; ++i) {
                 AiCookObject& p = w.objects[i];
@@ -739,8 +833,14 @@ struct Model {
             }
         AiCookInput in[4];
         ai_cooking_frame(&w, enabled, in);
-        for (int s = 1; s < 4; ++s) {
-            if (w.seats[s].kind != AI_COOK_SEAT_AI) continue;
+        for (int s = 0; s < 4; ++s) {
+            // Seat 0 is the player: it moves here only while the player's order drives it.
+            if (w.seats[s].kind != AI_COOK_SEAT_AI && !(s == 0 && (ai_cooking_driven_mask() & 1u))) continue;
+            if (s == 0 && busyFood && in[s].button) ++prematurePresses;
+            if (s == 0 && blockedFrames > 0) {
+                if (in[s].button) ++prematurePresses;
+                --blockedFrames;
+            }
             if (in[s].button && !prev_button[s]) {
                 if (pending[s]) ++presses_while_pending;
                 hold_run[s] = 0;
@@ -749,9 +849,11 @@ struct Model {
             if (!in[s].button && prev_button[s]) {
                 holds_min = std::min(holds_min, hold_run[s]);
                 holds_max = std::max(holds_max, hold_run[s]);
-                if (!frozen) Click(s, w.seats[s].hover_unit);
+                if (s == 0 && !w.seats[s].press_latch) ++earlyReleases;
+                else if (!frozen) Click(s, w.seats[s].hover_unit);
+                if (s == 0) blockedFrames = animationGap;
             }
-            w.seats[s].press_latch = in[s].button;
+            w.seats[s].press_latch = in[s].button && (s != 0 || hold_run[s] > latchDelay);
             const float dx = w.seats[s].x - last_px[s], dy = w.seats[s].y - last_py[s];
             if (std::hypot(dx, dy) >= 4.0f && dx * last_dx[s] + dy * last_dy[s] < 0.0f) ++reversals;
             if (dx != 0.0f || dy != 0.0f) last_dx[s] = dx, last_dy[s] = dy;
@@ -762,6 +864,16 @@ struct Model {
                 ++stale_stick_frames;
             if (in[s].button && hold_run[s] == 1 && (!std::strcmp(status.action, "STIR") || !std::strcmp(status.action, "REMOVE_DISH")))
                 ++station_presses;
+            if (s == 0 && hoverDelay) {
+                if (delayedFrames > 0) {
+                    if (in[s].button) ++delayedPresses;
+                    --delayedFrames;
+                }
+                if (in[s].touch) {
+                    previousHover = w.seats[0].hover_unit;
+                    delayedFrames = hoverDelay;
+                }
+            }
             Move(s, in[s]);
         }
         Tick();
@@ -819,6 +931,7 @@ struct Forced {
 };
 
 // Three companions cook whole cycles through the verified contracts: pick, place, stir, remove, serve, eat.
+bool g_stick_steering = false;
 void ContractCampTest(uint32_t seed) {
     SetFoodTable();
     g_events.clear();
@@ -891,7 +1004,7 @@ void ContractCampTest(uint32_t seed) {
     CHECK(Count("EAT_OBSERVED") >= 1);
     CHECK(model.stale_stick_frames == 0);
     CHECK(model.stir_wasted <= 1);  // a press can land just as the model's stir window ends
-    CHECK(model.reversals <= 12);
+    CHECK(g_stick_steering ? model.reversals <= 12 : true); // a placed cursor jumps from target to target
     CHECK(Count("STATION_HANDLER_ENTERED") - Count("STATION_HANDLER_REJECTED") == model.sub14_stir + model.sub14_remove);
     unsigned served_total = 0;
     for (int seat = 1; seat <= 3; ++seat) served_total += ai_cooking_summary(seat)->served;
@@ -1427,7 +1540,7 @@ bool LocateAndInstall(const std::vector<uint8_t>& image, const char* game, const
     }
     const uint32_t others[][2] = {{0x378862, 6}, {0x4300ef, 5}};  // Voice Language camp cue, Boss Battle town return (US)
     for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) {
-        const uint8_t length = i == AI_COOK_SITE_PAD_AXIS ? 7 : i == AI_COOK_SITE_CURSOR_GATE || i == AI_COOK_SITE_TOUCH_GATE ? 8
+        const uint8_t length = i == AI_COOK_SITE_HELD_DEVICE_MOTION ? 5 : i == AI_COOK_SITE_PAD_AXIS ? 7 : i == AI_COOK_SITE_CURSOR_GATE || i == AI_COOK_SITE_TOUCH_GATE ? 8
                                : i >= AI_COOK_SITE_HUMAN_TOUCH_A && i <= AI_COOK_SITE_CONFIRM_PAD                      ? 5
                                                                                                                        : 6;
         CHECK(std::memcmp(image.data() + sites->sites[i], sites->originals[i], length) == 0);
@@ -1633,7 +1746,7 @@ void SiteTests() {
         const int hooks = Section(row, [&] { return ImageHooks(bytes, r.game, r.file, &found); });
         row.hooks = Combine(row.hooks, hooks);
         const char* why = ai_cooking_locate(bytes.data(), bytes.size(), r.game, &found);
-        row.signatures = why ? why : "12/12 sites found once, 4 region digests match";
+        row.signatures = why ? why : "13/13 sites found once, 4 region digests match";
         row.recipes = Section(row, [&] { return RecipeChecks(bytes); });
         if (!why) located[r.game] = found;
         if (!std::strcmp(r.file, "us100.img")) us100 = bytes, row.hooks = Combine(row.hooks, Section(row, [&] { return LocatorFailureFixtures(bytes, r.game, found); }));
@@ -1733,6 +1846,7 @@ struct NativeCamp {
             cursors[seat].assign(0x3920, 0);
             controllers[seat].assign(0xb28, 0);
             Put(cursors[seat], 0x9b8, Address(controllers[seat]));
+            Put(controllers[seat], 0x1e0, Address(cursors[seat]));
             Put(units, 0x1a0 + size_t(seat) * 0x20, Address(cursors[seat]));
         }
         // The player's pad: action 0x2a on raw button 6 and device-driven through a source, action 1 on raw 6 and 7.
@@ -1787,6 +1901,25 @@ void NativeGateTest() {
     CHECK(world.playing && world.gate == nullptr && world.frames_left == 5000 && world.camp == 2);
     CHECK(world.object_count == 2 && world.objects[1].group == AI_COOK_FOOD && world.objects[1].item == 120);
     CHECK(world.seats[0].kind == AI_COOK_SEAT_HUMAN && world.seats[1].kind == AI_COOK_SEAT_AI && world.seats[1].has_cursor);
+    // Dashboard choices must use the same free-ingredient rules as the cook, with no duplicate or unavailable entries.
+    AiCookWorld choices = world;
+    choices.object_count = 6;
+    for (int i = 0; i < 6; ++i) {
+        choices.objects[i] = world.objects[1];
+        choices.objects[i].unit = 100 + i;
+        choices.objects[i].item = 120 + i;
+    }
+    choices.objects[0].state = AI_COOK_IDLE;
+    choices.objects[1].state = AI_COOK_FOOD_HOVERED;
+    choices.objects[1].item = choices.objects[0].item; // Duplicate item on the table.
+    choices.objects[2].state = AI_COOK_FOOD_HELD;
+    choices.objects[3].state = AI_COOK_FOOD_IN_COOKWARE;
+    choices.objects[4].state = AI_COOK_FOOD_SPAWNING;
+    choices.objects[5].state = AI_COOK_FOOD_UNHOVERED;
+    int ingredients[8]{};
+    CHECK(ai_cooking_available_ingredients(&choices, ingredients, 8) == 2);
+    CHECK(ingredients[0] == 120 && ingredients[1] == 125);
+    CHECK(ai_cooking_available_ingredients(&choices, ingredients, 1) == 1);
     struct Case {
         size_t at;
         std::vector<uint8_t>* object;
@@ -1822,13 +1955,28 @@ void NativeLayoutTest() {
     CHECK(ai_cooking_read_camp_for_tests(NativeCamp::Address(camp.manager), &world));
     const AiCookObject& f = world.objects[1];
     CHECK(f.touch_x == 124.0f && f.touch_y == 50.0f && f.positioned);
-    CHECK(world.objects[0].group == AI_COOK_COOKWARE && !world.objects[0].positioned);
+    // Cookware keeps (0, 0) but the camp hovers it by its subtype's rectangle (0x382f20): aimed at that rectangle's centre.
+    {
+        const AiCookObject& c = world.objects[0];
+        static const float kCentre[4][2] = {{-246.5f, -117.5f}, {-64.5f, -113.5f}, {105.0f, -113.5f}, {293.0f, -90.0f}};
+        CHECK(c.group == AI_COOK_COOKWARE && c.positioned && c.index >= 0 && c.index < 4);
+        if (c.index >= 0 && c.index < 4) CHECK(c.touch_x == kCentre[c.index][0] && c.touch_y == kCentre[c.index][1]);
+    }
     CHECK(world.seats[1].hover_unit == 131 && world.seats[0].hover_unit == -1);
     CHECK(world.seats[1].held == 0);
     NativeCamp::Put<uint8_t>(camp.objects[1], 0x103, 0);
     CHECK(ai_cooking_read_camp_for_tests(NativeCamp::Address(camp.manager), &world));
     CHECK(world.seats[1].held == food && world.seats[2].held == 0);
     ai_cooking_select_build_for_tests(nullptr);
+}
+
+// Export actual hook-produced pads for tools/cooking_native_probe.py's original-code VM.
+void ExportNativePad(const char* phase, const uint8_t* pad) {
+    if (g_native_pad_output.empty()) return;
+    fs::create_directories(g_native_pad_output);
+    std::ofstream output(g_native_pad_output / (std::string(phase) + ".pad"), std::ios::binary);
+    output.write(reinterpret_cast<const char*>(pad), 0x920);
+    CHECK(output.good());
 }
 
 // The virtual pad: every device source cleared, action 0x2a alone on a raw button no other action uses.
@@ -1841,6 +1989,8 @@ void NativeInputTest() {
         Quiet quiet;
         camp.Frame();
     }
+    CHECK(camp.cursors[1][0x1bb] == 1 && camp.cursors[2][0x1bb] == 1);
+    CHECK(camp.cursors[0][0x1bb] == 0); // The player's cursor stays native without an order.
     const uint64_t ai_controller = NativeCamp::Address(camp.controllers[1]);
     GuestRegs pad = camp.Call(AI_COOK_SITE_GET_PAD, ai_controller);
     CHECK(pad.skip && pad.rax != 0 && pad.rax != NativeCamp::Address(camp.pads));
@@ -1859,6 +2009,22 @@ void NativeInputTest() {
     for (int button = 0; button < 0x18; ++button) CHECK(vpad[0x28 + button * 5] == 0);
     CHECK(camp.Call(AI_COOK_SITE_PAD_AXIS, pad.rax, 4).skip);
     CHECK(!camp.Call(AI_COOK_SITE_PAD_AXIS, NativeCamp::Address(camp.pads), 4).skip);
+    // Exercise the virtual pad's edges as the native 0x44340/0x44490/0x445b0 readers do.
+    // The release reader uses raw*5 + 0x2b (button[3]); [4] does not deliver a release.
+    const size_t button_at = 0x28 + confirm * 5;
+    ExportNativePad("idle", vpad);
+    ai_cooking_confirm_input_for_tests(1, 1);
+    ExportNativePad("press", vpad);
+    CHECK(vpad[button_at] && vpad[button_at + 1] && !vpad[button_at + 3]);
+    ai_cooking_confirm_input_for_tests(1, 1);
+    ExportNativePad("held", vpad);
+    CHECK(vpad[button_at] && !vpad[button_at + 1] && !vpad[button_at + 3]);
+    ai_cooking_confirm_input_for_tests(1, 0);
+    ExportNativePad("release", vpad);
+    CHECK(!vpad[button_at] && !vpad[button_at + 1] && vpad[button_at + 3] && !vpad[button_at + 4]);
+    ai_cooking_confirm_input_for_tests(1, 0);
+    ExportNativePad("idle_after", vpad);
+    CHECK(!vpad[button_at] && !vpad[button_at + 3]);
     static const uint32_t kMask = 1;
     const uint64_t mask = reinterpret_cast<uintptr_t>(&kMask);
     GuestRegs gate = camp.Call(AI_COOK_SITE_CURSOR_GATE, 0, 0, camp.Record(1), mask);
@@ -1876,6 +2042,7 @@ void NativeInputTest() {
         camp.Frame();
     }
     CHECK(!camp.Call(AI_COOK_SITE_GET_PAD, ai_controller).skip);
+    CHECK(camp.cursors[1][0x1bb] == 0 && camp.cursors[2][0x1bb] == 0); // Gate closure releases activation.
     NativeCamp::Put<uint8_t>(camp.manager, 0x5c, 0);
     ai_cooking_set_enabled(0);
     {
@@ -1883,6 +2050,187 @@ void NativeInputTest() {
         for (int frame = 0; frame < 30; ++frame) camp.Frame();
     }
     CHECK(!camp.Call(AI_COOK_SITE_GET_PAD, ai_controller).skip);
+    ai_cooking_select_build_for_tests(nullptr);
+}
+
+// Opt-in capture: start/stop are idempotent, raw native edges and handler results are recorded only while on.
+void RecordingTest() {
+    CHECK(!ai_cooking_recording());
+    CHECK(ai_cooking_select_build_for_tests("CUSA10454-1.00"));
+    ai_cooking_set_enabled(1);
+    ai_cooking_set_event_sink(nullptr);
+    NativeCamp camp;
+    bool started = false, stopped = false, limited = false;
+    std::string captured;
+    {
+        Quiet quiet;
+        camp.Frame();
+        ai_cooking_native_click(1, AI_COOK_STATION, 0, "before_capture", 1, 12, 34);
+        ai_cooking_set_recording(1);
+        ai_cooking_set_recording(1);
+        started = ai_cooking_recording() != 0;
+        ai_cooking_native_click(1, AI_COOK_STATION, 0, "inside_capture", 1, 12, 34);
+        ai_cooking_confirm_input_for_tests(1, 1);
+        ai_cooking_confirm_input_for_tests(1, 0);
+        ai_cooking_set_recording(0);
+        ai_cooking_set_recording(0);
+        stopped = ai_cooking_recording() == 0;
+        ai_cooking_native_click(1, AI_COOK_STATION, 0, "after_capture", 1, 12, 34);
+        ai_cooking_set_recording(1);
+        for (int i = 0; i < 2100; ++i) ai_cooking_record_input(1, 0, 0, 1);
+        limited = ai_cooking_recording() == 0;
+        std::fflush(stdout);
+        std::ifstream stream(quiet.file);
+        captured.assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    }
+    CHECK(started && stopped && limited);
+    CHECK(captured.find("TEST_RECORD_START") != std::string::npos);
+    CHECK(captured.find("event=STATION_HANDLER_ENTERED") != std::string::npos);
+    CHECK(captured.find("inside_capture") != std::string::npos);
+    CHECK(captured.find("before_capture") == std::string::npos && captured.find("after_capture") == std::string::npos);
+    CHECK(captured.find("event=INPUT_EDGE") != std::string::npos);
+    CHECK(captured.find("\"released\":1") != std::string::npos);
+    CHECK(captured.find("reason=limit") != std::string::npos);
+    auto count_text = [&](const char* text) {
+        size_t count = 0, at = 0;
+        while ((at = captured.find(text, at)) != std::string::npos) ++count, at += std::strlen(text);
+        return count;
+    };
+    CHECK(count_text("TEST_RECORD_START") == 2 && count_text("TEST_RECORD_STOP") == 2);
+    ai_cooking_select_build_for_tests(nullptr);
+    ai_cooking_set_event_sink(Sink);
+}
+
+// Touch placement as the hook does it: the cursor's point and its copy take the target, the controller stops, and once
+// the game has shown how its controller maps to the camp the controller moves to the matching point, so the next stick
+// push starts from the placed cursor instead of jumping back.
+void NativePlacementTest() {
+    NativeCamp camp;
+    auto f32 = [](const std::vector<uint8_t>& v, size_t at) {
+        float value;
+        std::memcpy(&value, v.data() + at, 4);
+        return value;
+    };
+    const uint64_t cursor = NativeCamp::Address(camp.cursors[2]), controller = NativeCamp::Address(camp.controllers[2]);
+    NativeCamp::Put<float>(camp.controllers[2], 0xac4, 5.0f);
+    ai_cooking_observe_cursor_for_tests(2, cursor, controller, 1, 33.0f, -44.0f); // no mapping yet
+    CHECK(f32(camp.cursors[2], 0x3f0) == 33.0f && f32(camp.cursors[2], 0x3f4) == -44.0f);
+    CHECK(f32(camp.cursors[2], 0x38fc) == 33.0f && f32(camp.cursors[2], 0x3900) == -44.0f);
+    CHECK(f32(camp.controllers[2], 0xac4) == 0.0f && f32(camp.controllers[2], 0xabc) == 0.0f);
+    CHECK(camp.cursors[2][0x1bb] == 1); // 0x39a450 must admit a stationary placed cursor to the hover pass.
+    ai_cooking_observe_cursor_for_tests(2, cursor, controller, 0, 0, 0);
+    CHECK(camp.cursors[2][0x1bb] == 0); // Control release restores the original activation state.
+    // The game moves the cursor: camp point = (2 x - 100, 3 y + 50).
+    for (int frame = 1; frame <= 12; ++frame) {
+        const float cx = 10.0f * float(frame % 7), cy = -6.0f * float(frame % 5) + 1.0f;
+        NativeCamp::Put<float>(camp.controllers[2], 0xabc, cx);
+        NativeCamp::Put<float>(camp.controllers[2], 0xac0, cy);
+        NativeCamp::Put<float>(camp.cursors[2], 0x3f0, 2.0f * cx - 100.0f);
+        NativeCamp::Put<float>(camp.cursors[2], 0x3f4, 3.0f * cy + 50.0f);
+        ai_cooking_observe_cursor_for_tests(2, cursor, controller, 0, 0, 0);
+    }
+    ai_cooking_observe_cursor_for_tests(2, cursor, controller, 1, 120.0f, 80.0f);
+    CHECK(f32(camp.cursors[2], 0x3f0) == 120.0f && f32(camp.cursors[2], 0x3f4) == 80.0f);
+    CHECK(std::fabs(f32(camp.controllers[2], 0xabc) - 110.0f) < 0.01f && std::fabs(f32(camp.controllers[2], 0xac0) - 10.0f) < 0.01f);
+    // The placement itself is not taken for a move of the game's.
+    ai_cooking_observe_cursor_for_tests(2, cursor, controller, 1, -200.0f, 20.0f);
+    CHECK(std::fabs(f32(camp.controllers[2], 0xabc) + 50.0f) < 0.01f && std::fabs(f32(camp.controllers[2], 0xac0) + 10.0f) < 0.01f);
+}
+
+static unsigned native_transform_calls;
+static uint64_t GUEST_HOOK_ABI CampPointTransform(uint64_t destination, int32_t target, int32_t source, uint64_t input) {
+    CHECK(target == 40);
+    ++native_transform_calls;
+    const float* in = reinterpret_cast<const float*>(static_cast<uintptr_t>(input));
+    float* out = reinterpret_cast<float*>(static_cast<uintptr_t>(destination));
+    if (source == 3) {
+        out[0] = (in[0] - 2000) * 0.75f; out[1] = (in[1] - 100) * 0.5f;
+    } else if (source == 41) {
+        out[0] = in[0] / 1.5f + in[1] * 0.2f + 10;
+        out[1] = -in[0] * 0.1f + in[1] * 0.5f - 20;
+    } else {
+        CHECK(source == 0);
+        out[0] = in[0]; out[1] = in[1];
+    }
+    return destination;
+}
+
+// Regression from device log 080: press at (-488.5,-33.5) then release at (468.5,115.6).
+// Test with no controller-motion samples: exact projection and stationary anchoring must work immediately.
+void NativeHeldPointTest() {
+    CHECK(ai_cooking_select_build_for_tests("CUSA10209-1.00"));
+    NativeCamp camp;
+    native_transform_calls = 0;
+    ai_cooking_transform_for_tests(reinterpret_cast<uintptr_t>(CampPointTransform), NativeCamp::Address(camp.game));
+    NativeCamp::Put<float>(camp.objects[1], 0x3f0, 2452);
+    NativeCamp::Put<float>(camp.objects[1], 0x3f4, 308);
+    NativeCamp::Put<float>(camp.objects[1], 0x3f8, 20);
+    NativeCamp::Put<float>(camp.objects[1], 0x2c00, 8);
+    NativeCamp::Put<float>(camp.objects[1], 0x2c04, 12);
+    NativeCamp::Put<int16_t>(camp.objects[1], 0x274, 3);
+    AiCookWorld snapshot;
+    CHECK(ai_cooking_read_camp_for_tests(NativeCamp::Address(camp.manager), &snapshot));
+    CHECK(std::fabs(snapshot.objects[1].touch_x - 345) < 0.01f);
+    CHECK(std::fabs(snapshot.objects[1].touch_y - 120) < 0.01f);
+    const uint64_t cursor = NativeCamp::Address(camp.cursors[0]), controller = NativeCamp::Address(camp.controllers[0]);
+    ai_cooking_observe_cursor_for_tests(0, cursor, controller, 1, -488.5f, -33.5f);
+    auto read = [](const std::vector<uint8_t>& v, size_t at) { float r; std::memcpy(&r, v.data() + at, 4); return r; };
+    float input[2] = {read(camp.controllers[0], 0xabc), read(camp.controllers[0], 0xac0)}, result[2];
+    CampPointTransform(reinterpret_cast<uintptr_t>(result), 40, 41, reinterpret_cast<uintptr_t>(input));
+    CHECK(std::fabs(result[0] + 488.5f) < 0.01f && std::fabs(result[1] + 33.5f) < 0.01f);
+    const unsigned before_hold = native_transform_calls;
+    for (int frame = 0; frame < 30; ++frame) {
+        NativeCamp::Put<float>(camp.cursors[0], 0x3f0, 468.5f);
+        NativeCamp::Put<float>(camp.cursors[0], 0x3f4, 115.6f);
+        NativeCamp::Put<float>(camp.controllers[0], 0xabc, 702.75f);
+        NativeCamp::Put<float>(camp.controllers[0], 0xac0, 173.4f);
+        ai_cooking_observe_cursor_for_tests(0, cursor, controller, 2, 0, 0);
+        CHECK(read(camp.cursors[0], 0x3f0) == -488.5f && read(camp.cursors[0], 0x3f4) == -33.5f);
+        CHECK(read(camp.cursors[0], 0x38fc) == -488.5f && read(camp.cursors[0], 0x3900) == -33.5f);
+        CHECK(camp.cursors[0][0x1bb] == 1);
+    }
+    CHECK(native_transform_calls == before_hold); // Holding reuses the frame's transform, no per-hold guest calls.
+    ai_cooking_observe_cursor_for_tests(0, cursor, controller, 0, 0, 0);
+    NativeCamp::Put<float>(camp.cursors[0], 0x3f0, 50);
+    ai_cooking_observe_cursor_for_tests(0, cursor, controller, 2, 0, 0);
+    CHECK(read(camp.cursors[0], 0x3f0) == 50 && camp.cursors[0][0x1bb] == 0);
+    ai_cooking_transform_for_tests(0, 0);
+    ai_cooking_select_build_for_tests(nullptr);
+}
+
+// The original held movement reads the physical device independently of the virtual
+// pad. Suppress that call only while an automated touch target belongs to this cursor.
+void NativeHeldDeviceMotionTest() {
+    CHECK(ai_cooking_select_build_for_tests("CUSA10209-1.00"));
+    ai_cooking_set_enabled(1);
+    NativeCamp camp;
+    { Quiet quiet; camp.Frame(); }
+    const uint64_t cursor = NativeCamp::Address(camp.cursors[1]), controller = NativeCamp::Address(camp.controllers[1]);
+    ai_cooking_observe_cursor_for_tests(1, cursor, controller, 0, 0, 0);
+    CHECK(!camp.Call(AI_COOK_SITE_HELD_DEVICE_MOTION, controller).skip); // No anchor: native stick/device behavior.
+    ai_cooking_observe_cursor_for_tests(1, cursor, controller, 1, -488.5f, -33.5f);
+    for (int frame = 0; frame < 30; ++frame) {
+        NativeCamp::Put<float>(camp.cursors[1], 0x3f0, 468.5f);
+        const GuestRegs move = camp.Call(AI_COOK_SITE_HELD_DEVICE_MOTION, controller);
+        CHECK(move.skip == 1);
+        float x;
+        std::memcpy(&x, camp.cursors[1].data() + 0x3f0, 4);
+        CHECK(x == -488.5f);
+    }
+    const uint64_t human_cursor = NativeCamp::Address(camp.cursors[0]), human_controller = NativeCamp::Address(camp.controllers[0]);
+    ai_cooking_observe_cursor_for_tests(0, human_cursor, human_controller, 1, 100, 100);
+    CHECK(!camp.Call(AI_COOK_SITE_HELD_DEVICE_MOTION, human_controller).skip); // Manual human is never intercepted.
+    ai_cooking_set_enabled(0);
+    ai_cooking_order(120, 0);
+    { Quiet quiet; camp.Frame(); }
+    CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_RUNNING);
+    CHECK(camp.Call(AI_COOK_SITE_HELD_DEVICE_MOTION, human_controller).skip == 1);
+    ai_cooking_order(-1, 0);
+    { Quiet quiet; camp.Frame(); }
+    CHECK(!camp.Call(AI_COOK_SITE_HELD_DEVICE_MOTION, human_controller).skip);
+    ai_cooking_observe_cursor_for_tests(1, cursor, controller, 0, 0, 0);
+    CHECK(!camp.Call(AI_COOK_SITE_HELD_DEVICE_MOTION, controller).skip);
+    ai_cooking_set_enabled(1);
     ai_cooking_select_build_for_tests(nullptr);
 }
 
@@ -3010,7 +3358,411 @@ void CampSessionsTest() {
     g_sessions = ok;
 }
 
+// Inject a changed native hover while confirm is already held, both before
+// picking and while placing held food. Long mismatches must cancel on empty
+// table instead of releasing over the unrelated seasoning.
+void PlayerHeldHoverFaultTest() {
+    SetFoodTable();
+    for (int variant = 0; variant < 2; ++variant) {
+      for (bool carrying : {false, true}) {
+        for (int gap : {8, 40}) {
+            g_events.clear();
+            ai_cooking_set_event_sink(PendingSink);
+            Model model(0);
+            model.held_hover_fault_frames = gap;
+            model.held_hover_fault_carry_food = carrying;
+            g_model = &model;
+            int frames = 0;
+            {
+                Quiet quiet;
+                const AiCookCamp camp = Camp(5);
+                ai_cooking_begin(&camp, &model.w);
+                model.Step(0);
+                ai_cooking_order(126, variant);
+                for (; frames < 4000; ++frames) {
+                    model.Step(0);
+                    if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+                }
+            }
+            g_model = nullptr;
+            CHECK(model.held_hover_fault_injected == gap);
+            // Salt picked as a planned seasoning is not a wrong pickup.
+            size_t planned_salt = 0;
+            for (const Event& e : g_events)
+                if (e.seat == 0 && e.name == "NATIVE_ACTION_REQUEST" && e.fields.find("\"action\":\"PICK_SEASONING\"") != std::string::npos &&
+                    e.fields.find("\"item\":113,") != std::string::npos)
+                    ++planned_salt;
+            const size_t wrong_salt = size_t(std::count(model.picked_items.begin(), model.picked_items.end(), 113)) - std::min(planned_salt,
+                size_t(std::count(model.picked_items.begin(), model.picked_items.end(), 113)));
+            CHECK(wrong_salt == 0);
+            CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_DONE);
+            CHECK(model.Of(AI_COOK_PLATE, 0)->linked >= 0);
+            CHECK(ai_cooking_driven_mask() == 0);
+            for (const Event& e : g_events)
+                if (e.seat == 0 && e.name == "BUTTON_RELEASE_REQUESTED")
+                    CHECK(e.fields.find("\"hover_matches\":0") == std::string::npos);
+            std::printf("AI-COOKING-FAULT|held hover %d frames|cookware %d|carrying %d|frames %d|wrong pickups %zu\n",
+                        gap, variant, int(carrying), frames, wrong_salt);
+        }
+      }
+    }
+}
+
+// Device log 093: the order flow counted the cookware's own cooking time as a blocked
+// order and could end a slow dish as "stuck" before it was ready. A dish that takes
+// over 20 s to cook must still be removed and served, and dish taps while an order
+// runs are refused by the bottom screen (not modelled here).
+void PlayerOrderSlowCookTest() {
+    SetFoodTable();
+    for (int variant = 0; variant < 2; ++variant) {
+        g_events.clear();
+        ai_cooking_set_event_sink(PendingSink);
+        Model model(0);
+        model.first_level_frames = 1500; // 25 s at level 0 alone
+        g_model = &model;
+        int frames = 0, saw_cooking_phase = 0, max_level = 0;
+        {
+            Quiet quiet;
+            const AiCookCamp camp = Camp(5);
+            ai_cooking_begin(&camp, &model.w);
+            model.Step(0);
+            ai_cooking_order(126, variant);
+            for (; frames < 5000; ++frames) {
+                model.Step(0);
+                if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+                int level = 0;
+                if (ai_cooking_order_phase(&level) == 1) saw_cooking_phase = 1, max_level = std::max(max_level, level);
+            }
+        }
+        g_model = nullptr;
+        const char* reason = nullptr;
+        CHECK(ai_cooking_order_status(nullptr, nullptr, &reason) == AI_COOK_ORDER_DONE);
+        CHECK(reason && !std::strcmp(reason, "served"));
+        CHECK(frames > 1500);
+        CHECK(saw_cooking_phase && max_level >= 2);
+        CHECK(model.Of(AI_COOK_PLATE, 0)->linked >= 0);
+        CHECK(ai_cooking_driven_mask() == 0);
+        std::printf("AI-COOKING-ORDER|slow cook|cookware %d|frames %d|result %s\n", variant, frames, reason ? reason : "-");
+    }
+}
+
+// Replay the wrong-object result from capture 080 at the model release boundary.
+// The production executor must put down seasoning, retry and serve. Native hover
+// and movement remain separate component tests, not a complete game replay.
+void PlayerWrongPickupRecoveryTest() {
+    SetFoodTable();
+    for (int variant = 0; variant < 2; ++variant) {
+        for (int faults : {1, 3, 2}) {
+            g_events.clear();
+            ai_cooking_set_event_sink(PendingSink);
+            Model model(0);
+            model.wrong_pickups_left = faults;
+            model.wrong_food = faults == 2;
+            if (model.wrong_food) model.hoverDelay = 7;
+            g_model = &model;
+            int frames = 0;
+            {
+                Quiet quiet;
+                const AiCookCamp camp = Camp(5);
+                ai_cooking_begin(&camp, &model.w);
+                model.Step(0);
+                ai_cooking_order(126, variant);
+                for (; frames < 4000; ++frames) {
+                    model.Step(0);
+                    if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+                }
+            }
+            g_model = nullptr;
+            const char* reason = nullptr;
+            const int state = ai_cooking_order_status(nullptr, nullptr, &reason);
+            if (state != AI_COOK_ORDER_DONE) {
+                std::printf("FAULT-DEBUG reason %s\n", reason ? reason : "-");
+                for (const Event& e : g_events)
+                    if (e.seat == 0 && (e.name == "FAIL" || e.name == "RECOVER" || e.name == "RECIPE_SELECTED" || e.name == "PLAYER_ORDER_END"))
+                        std::printf("FAULT-DEBUG %s %s\n", e.name.c_str(), e.fields.c_str());
+            }
+            CHECK(model.wrong_pickups_injected == faults);
+            CHECK(model.wrong_pickup_drops == faults);
+            CHECK(model.delayedPresses == 0);
+            for (const auto& e : g_events) {
+                if (e.seat != 0 || e.name != "ACTION_METRICS" || e.fields.find("CANCEL_OR_DROP") == std::string::npos) continue;
+                CHECK(Field(e.fields, "search_rounds") <= 4);
+                CHECK(Field(e.fields, "total_frames") < 45);
+            }
+            CHECK(state == AI_COOK_ORDER_DONE && reason && !std::strcmp(reason, "served"));
+            CHECK(model.Of(AI_COOK_PLATE, 0)->linked >= 0);
+            CHECK(ai_cooking_seat_carry(&model.w, 0, nullptr) == AI_COOK_CARRY_NONE);
+            CHECK(model.presses_while_pending == 0);
+            CHECK(ai_cooking_driven_mask() == 0);
+            CHECK(std::count(model.picked_items.begin(), model.picked_items.end(), 126) == 1);
+            CHECK(Count("TARGET_TEMPORARILY_INACCESSIBLE", 0) == 0);
+            for (int pot = 0; pot < 4; ++pot) {
+                const AiCookObject* c = model.Of(AI_COOK_COOKWARE, pot);
+                CHECK(c->placer != 0 || ai_cook_cookware_variant(pot) == variant);
+            }
+            std::printf("AI-COOKING-FAULT|wrong pickup %d times|cookware %d|frames %d|state %d|drops %d\n",
+                        faults, variant, frames, state, model.wrong_pickup_drops);
+        }
+    }
+}
+
+// The player's order cooks the chosen ingredient in the selected cookware kind,
+// serves it and hands back the cursor; cancellation and missing food end it.
+void PlayerBatchTest() {
+    SetFoodTable();
+    for (int count : {2, 3, 4, -4}) {
+        const bool slow = count < 0;
+        if (slow) count = -count;
+        Model m(0);
+        g_events.clear();
+        g_model = &m;
+        ai_cooking_set_event_sink(PendingSink);
+        const auto camp = Camp(5);
+        m.require_hover_for_stir = true;
+        // Same cookware hit rectangles as the original executable snapshot test.
+        constexpr float centres[][2] = {{-246.5f,-117.5f}, {-64.5f,-113.5f}, {105,-113.5f}, {293,-90}};
+        for (int k = 0; k < 4; ++k) {
+            auto* pot = m.Of(AI_COOK_COOKWARE, k);
+            pot->positioned = 1;
+            pot->touch_x = centres[k][0];
+            pot->touch_y = centres[k][1];
+        }
+        if (slow) m.first_level_frames = 420;
+        if (count == 3) m.animationGap = 12;
+        if (count == 2) {
+            m.foodBusy = 26;
+            m.latchDelay = 8;
+        }
+        int peak = 0, frames = 0;
+        std::set<int> served;
+        const int items[] = {126, 124, 125, 123};
+        {
+            Quiet quiet;
+            ai_cooking_begin(&camp, &m.w);
+            m.Step(0);
+            for (int i = 0; i < (count == 3 ? 1 : count); ++i) ai_cooking_order(items[i], i % 2);
+            if (count == 4) ai_cooking_order(126, 0);
+            for (; frames < 5000; ++frames) {
+                if (count == 3 && frames == 320) {
+                    ai_cooking_order(items[1], 1);
+                    ai_cooking_order(items[2], 0);
+                }
+                m.Step(0);
+                int busy = 0;
+                for (int k = 0; k < 4; ++k) {
+                    auto *pot = m.Of(AI_COOK_COOKWARE, k);
+                    busy += pot->linked >= 0 && pot->state != AI_COOK_POT_SERVED;
+                }
+                peak = std::max(peak, busy);
+                auto *meal = m.Unit(m.Of(AI_COOK_PLATE, 0)->linked);
+                if (meal) served.insert(meal->item);
+                if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+            }
+        }
+        g_model = nullptr;
+        const char *reason = nullptr;
+        int state = ai_cooking_order_status(nullptr, nullptr, &reason);
+        auto *summary = ai_cooking_summary(0);
+        std::printf("BATCH n=%d peak=%d frames=%d served=%zu stirs=%d seasoning=%u status=%s\n", count, peak, frames, served.size(), m.sub4, summary->seasonings_accepted, reason ? reason : "-");
+        CHECK(state == AI_COOK_ORDER_DONE && ai_cooking_driven_mask() == 0);
+        for (int i = 0; i < count; ++i) {
+            CHECK(m.stirs_by_item[items[i]] == 2);
+            CHECK(m.seasoning_by_item[items[i]] >= 1);
+            CHECK(m.served_level[items[i]] == AI_COOK_BEST_LEVEL);
+        }
+        CHECK(m.prematurePresses == 0 && m.earlyReleases == 0);
+        if (count == 2) CHECK(m.foodWaited == 26);
+        if (slow) CHECK(peak == 4);
+        CHECK(peak >= 2 && served == std::set<int>(items, items + count));
+        CHECK(m.sub4 == count * 2 && summary->seasonings_accepted >= unsigned(count));
+        CHECK(m.Of(AI_COOK_PLATE, 0)->linked >= 0 && m.presses_while_pending == 0);
+    }
+    Model cancel(0);
+    const auto camp = Camp(5);
+    Quiet quiet;
+    ai_cooking_begin(&camp, &cancel.w);
+    ai_cooking_order(126, 0);
+    ai_cooking_order(124, 1);
+    for (int i = 0; i < 350; ++i) cancel.Step(0);
+    CHECK(ai_cooking_order_count() == 2);
+    ai_cooking_order(-1, 0);
+    cancel.Step(0);
+    CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_CANCELLED);
+    CHECK(ai_cooking_order_count() == 0 && ai_cooking_driven_mask() == 0);
+}
+
+void PlayerDeliveryTest() {
+    SetFoodTable();
+    for (bool redirect : {false, true}) {
+        Model model(1);
+        model.redirect_plate = redirect;
+        if (redirect) model.w.object_count -= 3; // No seasonings available.
+        if (!redirect) model.Of(AI_COOK_PLATE, 0)->linked = 999;
+        const auto camp = Camp(5);
+        {
+            Quiet quiet;
+            ai_cooking_begin(&camp, &model.w);
+            model.Step(0);
+            ai_cooking_order(126, 0);
+            for (int i = 0; i < 4000; ++i) {
+                model.Step(0);
+                if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+            }
+        }
+        // The order always cooks: with 1P's plate taken (or the dish redirected) the companion's plate gets it.
+        CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_DONE);
+        CHECK(model.Of(AI_COOK_PLATE, 0)->linked == (redirect ? -1 : 999));
+        CHECK(model.Of(AI_COOK_PLATE, 1)->linked >= 0);
+        CHECK(ai_cooking_driven_mask() == 0);
+    }
+}
+
+/* Overlapping ingredients: the ordered one (126) is covered by both neighbours except along its bottom edge, and the
+ * native hover gives an overlap to the neighbour. The cursor goes to the uncovered part and picks 126 first time. */
+void OverlappingIngredientTest() {
+    SetFoodTable();
+    Model model(0);
+    model.rect_hover = true;
+    for (int i = 0; i < model.w.object_count; ++i) {
+        AiCookObject& o = model.w.objects[i];
+        if (o.group != AI_COOK_FOOD) continue;
+        const float bottom = o.item == 126 ? 70.0f : 40.0f;
+        const float r[4] = {o.touch_x - 50.0f, o.touch_y - 40.0f, o.touch_x + 50.0f, o.touch_y + bottom};
+        memcpy(o.rect, r, sizeof(r));
+        o.has_rect = 1;
+        o.touch_x = (r[0] + r[2]) * 0.5f, o.touch_y = (r[1] + r[3]) * 0.5f;
+    }
+    const AiCookObject* ordered = nullptr;
+    for (int i = 0; i < model.w.object_count; ++i)
+        if (model.w.objects[i].item == 126) ordered = &model.w.objects[i];
+    CHECK(ordered && model.Hover(0) != ordered->unit);
+    const auto camp = Camp(5);
+    {
+        Quiet quiet;
+        ai_cooking_begin(&camp, &model.w);
+        model.Step(0);
+        ai_cooking_order(126, 0);
+        for (int i = 0; i < 600 && model.picked_items.empty(); ++i) model.Step(0);
+    }
+    CHECK(!model.picked_items.empty() && model.picked_items.front() == 126);
+    ai_cooking_order(-1, 0);
+    model.Step(0);
+}
+
+/* An order placed while 1P is still eating the previous meal: the order starts, the meal is eaten up, and the new dish
+ * goes to 1P's plate. */
+void OrderWhileEatingTest() {
+    SetFoodTable();
+    Model model(0);
+    AiCookObject* plate = model.Of(AI_COOK_PLATE, 0);
+    plate->linked = 999;
+    plate->state = AI_COOK_PLATE_EAT_READY;
+    plate->bites = 3;
+    const auto camp = Camp(5);
+    int status = AI_COOK_ORDER_NONE;
+    {
+        Quiet quiet;
+        ai_cooking_begin(&camp, &model.w);
+        model.Step(0);
+        ai_cooking_order(126, 0);
+        model.Step(0);
+        CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_RUNNING);
+        for (int i = 0; i < 4000; ++i) {
+            model.Step(0);
+            status = ai_cooking_order_status(nullptr, nullptr, nullptr);
+            if (status != AI_COOK_ORDER_RUNNING) break;
+        }
+    }
+    plate = model.Of(AI_COOK_PLATE, 0);
+    CHECK(status == AI_COOK_ORDER_DONE);
+    CHECK(plate->linked >= 0 && plate->linked != 999);
+}
+
+void PlayerOrderTest() {
+    SetFoodTable();
+    for (int variant = 0; variant < 2; ++variant) {
+        g_events.clear();
+        ai_cooking_set_event_sink(PendingSink);
+        Model model(0);
+        g_model = &model;
+        const AiCookCamp camp = Camp(5);
+        int state = AI_COOK_ORDER_NONE, frames = 0, wrong_pot = 0, driven_frames = 0;
+        {
+            Quiet quiet;
+            ai_cooking_begin(&camp, &model.w);
+            model.Step(0);
+            ai_cooking_order(126, variant);
+            for (; frames < 4000; ++frames) {
+                model.Step(0); // the companions' setting is off: an order runs anyway
+                driven_frames += (ai_cooking_driven_mask() & 1u) != 0;
+                for (int k = 0; k < 4; ++k) {
+                    const AiCookObject* pot = model.Of(AI_COOK_COOKWARE, k);
+                    wrong_pot += pot->linked >= 0 && pot->placer == 0 && ai_cook_cookware_variant(k) != variant;
+                }
+                state = ai_cooking_order_status(nullptr, nullptr, nullptr);
+                if (state != AI_COOK_ORDER_RUNNING) break;
+            }
+        }
+        g_model = nullptr;
+        const char* reason = nullptr;
+        int item = -1, v = -1;
+        ai_cooking_order_status(&item, &v, &reason);
+        CHECK(state == AI_COOK_ORDER_DONE && reason && !std::strcmp(reason, "served") && item == 126 && v == variant);
+        CHECK(!model.picked_items.empty() && model.picked_items[0] == 126);
+        CHECK(model.sub4 == 2);
+        CHECK(ai_cooking_summary(0)->seasonings_accepted >= 1);
+        const auto *meal = model.Unit(model.Of(AI_COOK_PLATE, 0)->linked);
+        CHECK(meal && meal->item == 126);
+        CHECK(model.Of(AI_COOK_PLATE, 0)->linked >= 0 && wrong_pot == 0 && driven_frames > 0);
+        CHECK(ai_cooking_driven_mask() == 0 && Count("PLAYER_ORDER_END", 0) == 1);
+    }
+    {
+        Model model(0);
+        g_model = &model;
+        const AiCookCamp camp = Camp(6);
+        int running = 0, cancelled = 0, failed = 0, frames = 0;
+        const char* reason = nullptr;
+        {
+            Quiet quiet;
+            ai_cooking_begin(&camp, &model.w);
+            ai_cooking_order(124, 0);
+            for (int f = 0; f < 40; ++f) model.Step(0);
+            running = ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_RUNNING && (ai_cooking_driven_mask() & 1u);
+            ai_cooking_order(-1, 0);
+            model.Step(0);
+            cancelled = ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_CANCELLED && ai_cooking_driven_mask() == 0;
+            ai_cooking_order(150, 1); // not at this camp
+            model.Step(0);
+            for (; frames < 600 && ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_RUNNING; ++frames) model.Step(0);
+            failed = ai_cooking_order_status(nullptr, nullptr, &reason) == AI_COOK_ORDER_FAILED;
+        }
+        g_model = nullptr;
+        CHECK(running && cancelled);
+        CHECK(failed && reason && !std::strcmp(reason, "no ingredient or cookware") && ai_cooking_driven_mask() == 0);
+        if (!failed || !reason || std::strcmp(reason, "no ingredient or cookware"))
+            std::printf("order of an absent item: state failed=%d reason %s after %d frames\n", failed, reason ? reason : "-", frames);
+    }
+}
+
 int main(int argc, char** argv) {
+    if (argc == 4 && !std::strcmp(argv[1], "--verify-boot")) {
+        std::vector<uint8_t> image;
+        CHECK(ReadBootImage(argv[2], &image));
+        AiCookSites sites{};
+        if (!image.empty()) {
+            CHECK(LocateAndInstall(image, argv[3], "user's original boot image", &sites));
+            if (!std::strcmp(argv[3], "CUSA10209-1.00"))
+                CHECK(sites.sites[AI_COOK_SITE_HELD_DEVICE_MOTION] == 0x39a841);
+        }
+        std::printf("Original hook verification: %d checks, %d failures\n", g_checks, g_failures);
+        return g_failures ? 1 : 0;
+    }
+    if (argc == 3 && !std::strcmp(argv[1], "--export-native-pads")) {
+        g_native_pad_output = argv[2];
+        NativeInputTest();
+        std::printf("Native pad export: %d checks, %d failures\n", g_checks, g_failures);
+        return g_failures ? 1 : 0;
+    }
     for (int i = 1; i < argc; ++i) g_require_images |= !std::strcmp(argv[i], "--require-images");
     CaptureSemanticsTest();
     HoverLearningTest();
@@ -3018,6 +3770,14 @@ int main(int argc, char** argv) {
     FlowTablesTest();
     SettingTest();
     ContractCampTest(0x9c6f83);
+    {
+        // The first version's stick steering stays available and keeps its own checks.
+        g_stick_steering = true;
+        ai_cooking_set_touch(0);
+        ContractCampTest(0x9c6f83);
+        ai_cooking_set_touch(1);
+        g_stick_steering = false;
+    }
     {
         Forced forced({{1, 0}, {2, 1}, {3, 4}});
         ContractCampTest(1);
@@ -3045,6 +3805,14 @@ int main(int argc, char** argv) {
     LateCampTest();
     EstimateTest();
     HumanReserveTest();
+    PlayerOrderTest();
+    PlayerDeliveryTest();
+    OverlappingIngredientTest();
+    OrderWhileEatingTest();
+    PlayerBatchTest();
+    PlayerWrongPickupRecoveryTest();
+    PlayerHeldHoverFaultTest();
+    PlayerOrderSlowCookTest();
     StationGeometryTest();
     StationDeclineTest();
     UnresponsiveGameTest();
@@ -3055,6 +3823,10 @@ int main(int argc, char** argv) {
     NativeGateTest();
     NativeLayoutTest();
     NativeInputTest();
+    RecordingTest();
+    NativePlacementTest();
+    NativeHeldPointTest();
+    NativeHeldDeviceMotionTest();
     PrintMatrix();
     std::printf("AI Cooking tests: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

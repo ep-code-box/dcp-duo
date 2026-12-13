@@ -1,0 +1,521 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2b3c9c3..e0e66f5 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -32,6 +32,10 @@ option(PPC64LE "Set to ON if targeting an PowerPC 64 LE based device" ${PPC64LE}
+ option(LX2160A "Set to ON if targeting an LX2160A based device" ${LX2160A})
+ option(ARM64 "Set to ON if targeting a generic ARM64 based device" ${ARM64})
+ option(ANDROID "Set to ON if targeting an Android device" ${ANDROID})
++option(BOX64_EMBED "Build Box64 as a library embedded in an app (no x86 ELF loader entry)" OFF)
++if(BOX64_EMBED)
++    add_definitions(-DBOX64_EMBED)
++endif()
+ option(TERMUX "Set to ON if targeting an Android device with Termux" ${TERMUX})
+ option(WINLATOR_GLIBC "Set to ON if targeting an Android device with Winlator Glibc" ${WINLATOR_GLIBC})
+ option(USE_CCACHE "Set to ON to use ccache if present in the system" ${USE_CCACHE})
+@@ -455,6 +459,7 @@ set(ELFLOADER_SRC
+     "${BOX64_ROOT}/src/main.c"
+     "${BOX64_ROOT}/src/test.c"
+     "${BOX64_ROOT}/src/core.c"
++    "${BOX64_ROOT}/src/embed.c"
+     "${BOX64_ROOT}/src/box64context.c"
+     "${BOX64_ROOT}/src/build_info.c"
+     "${BOX64_ROOT}/src/custommem.c"
+@@ -1370,11 +1375,21 @@ add_dependencies(generate_git_head_target functions_list)
+ 
+ add_library(interpreter OBJECT ${INTERPRETER})
+ 
++if(BOX64_EMBED)
++    list(REMOVE_ITEM ELFLOADER_SRC "${BOX64_ROOT}/src/main.c")
++endif()
+ add_library(mainobj OBJECT ${OS_LINUX_SRC} ${ELFLOADER_SRC} ${WRAPPEDS} ${WRAPPEDS32})
++if(BOX64_EMBED)
++    enable_language(ASM)
++    add_library(box64embed STATIC $<TARGET_OBJECTS:mainobj> $<TARGET_OBJECTS:interpreter> "${BOX64_ROOT}/src/embed_arm64.S")
++    if(DYNAREC)
++        target_link_libraries(box64embed PUBLIC dynarec)
++    endif()
++endif()
+ add_dependencies(mainobj generate_git_head_target)
+ add_dependencies(mainobj generate_dynacache_hashes)
+ 
+-if(NOT NOBOX64)
++if(NOT NOBOX64 AND NOT BOX64_EMBED)
+     add_executable(${BOX64})
+     target_link_libraries(${BOX64} mainobj)
+     set_target_properties(${BOX64} PROPERTIES ENABLE_EXPORTS ON)
+@@ -1447,7 +1462,7 @@ if(_x86_64 OR _aarch64 OR _ppc64le)
+   add_definitions(-DCONFIG_64BIT)
+ endif()
+ 
+-if(NOT _x86 AND NOT _x86_64 AND NOT NOBOX64)
++if(NOT _x86 AND NOT _x86_64 AND NOT NOBOX64 AND NOT BOX64_EMBED)
+   file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+   file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/share/box64)
+   configure_file(${CMAKE_SOURCE_DIR}/tests/box64-bash ${CMAKE_BINARY_DIR}/bin/box64-bash COPYONLY)
+diff --git a/src/core.c b/src/core.c
+index 082c975..b8333c5 100644
+--- a/src/core.c
++++ b/src/core.c
+@@ -1656,3 +1656,30 @@ int emulate(x64emu_t* emu, elfheader_t* elf_header)
+ #endif
+     return ret;
+ }
++
++#ifdef BOX64_EMBED
++#include "box64embed.h"
++// Dragon's Crown Pro Android port: Box64 without an x86 ELF; see embed.c.
++EXPORTDYN
++int box64_embed_init(void)
++{
++    static int done = 0;
++    if (done) return 0;
++    done = 1;
++    static const char* argv[] = { "box64", "dragons_crown_pro", NULL };
++#ifndef STATICBUILD
++    init_guestalloc();
++#endif
++    init_auxval(2, argv, environ);
++    ftrace = stderr;
++    box64_pagesize = sysconf(_SC_PAGESIZE);
++    if (!box64_pagesize) box64_pagesize = 4096;
++    LoadEnvVariables();
++    InitializeSystemInfo();
++    displayMiscInfo();
++    my_context = NewBox64Context(1);
++    my_context->argv[0] = box_strdup(argv[1]);
++    loadProtectionFromMap();
++    return 0;
++}
++#endif
+diff --git a/src/custommem.c b/src/custommem.c
+index ce8cfca..e9e7e89 100644
+--- a/src/custommem.c
++++ b/src/custommem.c
+@@ -20,6 +20,9 @@
+ #include "callback.h"
+ #include "x64trace.h"
+ #include "custommem.h"
++#ifdef BOX64_EMBED
++#define mprotect(a, l, p) mprotect(a, l, (p) & ~PROT_EXEC)
++#endif
+ #ifndef _WIN32
+ #include "signals.h"
+ #endif
+diff --git a/src/dynarec/dynarec.c b/src/dynarec/dynarec.c
+index 6c83458..1f713e1 100644
+--- a/src/dynarec/dynarec.c
++++ b/src/dynarec/dynarec.c
+@@ -30,6 +30,9 @@
+ #ifdef HAVE_TRACE
+ #include "elfloader.h"
+ #endif
++#ifdef BOX64_EMBED
++#include "box64embed.h"
++#endif
+ 
+ extern int running32bits;
+ #ifdef DYNAREC
+@@ -42,6 +45,10 @@ void* LinkNext(x64emu_t* emu, uintptr_t addr, void* x2, uintptr_t* x3)
+ {
+     int is32bits = (R_CS == 0x23);
+     if(!running32bits && is32bits) running32bits=1;
++    #ifdef BOX64_EMBED
++    if(box64_embed_is_host_code(addr))
++        return native_epilog;   // EmuRun calls the host function
++    #endif
+     #ifndef HAVE_ALTJUMP
+     // inefficient way to handle alternate without ALTJUMP
+     uintptr_t new_addr = (uintptr_t)getAlternate((void*)addr);
+@@ -253,6 +260,10 @@ void EmuRun(x64emu_t* emu, int use_dynarec, int no_alt)
+         }
+         if(emu->flags.need_jmpbuf)
+             emu->flags.need_jmpbuf = 0;
++#ifdef BOX64_EMBED
++        if(box64_embed_hostcall(emu))
++            continue;
++#endif
+ #ifndef DYNAREC
+         Run(emu, 0);
+ #else
+diff --git a/src/embed.c b/src/embed.c
+new file mode 100644
+index 0000000..2e0fc8f
+--- /dev/null
++++ b/src/embed.c
+@@ -0,0 +1,227 @@
++// Box64 embedded in an Android app (Dragon's Crown Pro port): no x86 ELF is loaded; the host maps the guest code itself
++// and calls into it, and guest code calls host (arm64) functions directly. See include/box64embed.h.
++#define _GNU_SOURCE
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include <unistd.h>
++#include <link.h>
++#include <pthread.h>
++#include <sys/mman.h>
++
++#include "os.h"
++#include "debug.h"
++#include "box64context.h"
++#include "box64cpu.h"
++#include "x64emu.h"
++#include "emu/x64emu_private.h"
++#include "emu/x64run_private.h"
++#include "custommem.h"
++#include "bridge.h"
++#include "threads.h"
++#include "box64embed.h"
++
++// assembly helper (embed_arm64.S): calls fn with x0-x7 = x[], q0-q7 = q[], nstack words of stack arguments; stores
++// x0, x1, q0, q1 into out[0..5].
++void box64_embed_native_call(uintptr_t fn, const uint64_t* x, const void* q, const uint64_t* stack, uint64_t nstack,
++                             uint64_t* out);
++
++#define MAX_RANGES 64
++typedef struct { uintptr_t lo, hi; } range_t;
++static range_t guest_code[MAX_RANGES];
++static volatile int guest_code_n;
++static range_t host_code[4096];
++static volatile int host_code_n;
++static pthread_mutex_t ranges_lock = PTHREAD_MUTEX_INITIALIZER;
++static uint64_t hostcall_count;
++
++int box64_embed_is_guest_code(uintptr_t a)
++{
++    int n = guest_code_n;
++    for (int i = 0; i < n; ++i)
++        if (a >= guest_code[i].lo && a < guest_code[i].hi) return 1;
++    return 0;
++}
++
++static int phdr_cb(struct dl_phdr_info* info, size_t size, void* data)
++{
++    (void)size; (void)data;
++    for (int i = 0; i < info->dlpi_phnum; ++i) {
++        const ElfW(Phdr)* p = &info->dlpi_phdr[i];
++        if (p->p_type != PT_LOAD || !(p->p_flags & PF_X)) continue;
++        if (host_code_n >= 4096) return 1;
++        uintptr_t lo = info->dlpi_addr + p->p_vaddr;
++        host_code[host_code_n].lo = lo;
++        host_code[host_code_n].hi = lo + p->p_memsz;
++        ++host_code_n;
++    }
++    return 0;
++}
++
++static void refresh_host_code(void)
++{
++    pthread_mutex_lock(&ranges_lock);
++    host_code_n = 0;
++    dl_iterate_phdr(phdr_cb, NULL);
++    pthread_mutex_unlock(&ranges_lock);
++}
++
++int box64_embed_is_host_code(uintptr_t a)
++{
++    if (!a || box64_embed_is_guest_code(a)) return 0;
++    for (int pass = 0; pass < 2; ++pass) {
++        int n = host_code_n;
++        for (int i = 0; i < n; ++i)
++            if (a >= host_code[i].lo && a < host_code[i].hi) return 1;
++        if (pass) break;
++        refresh_host_code(); // a library loaded since the last look
++    }
++    return 0;
++}
++
++void box64_embed_add_guest_code(uintptr_t addr, size_t size)
++{
++    pthread_mutex_lock(&ranges_lock);
++    for (int i = 0; i < guest_code_n; ++i)
++        if (guest_code[i].lo == addr && guest_code[i].hi == addr + size) { pthread_mutex_unlock(&ranges_lock); goto mark; }
++    if (guest_code_n < MAX_RANGES) {
++        guest_code[guest_code_n].lo = addr;
++        guest_code[guest_code_n].hi = addr + size;
++        __atomic_store_n(&guest_code_n, guest_code_n + 1, __ATOMIC_RELEASE);
++    } else
++        printf_log(LOG_NONE, "box64embed: too many guest code ranges\n");
++    pthread_mutex_unlock(&ranges_lock);
++mark:
++    // x86-executable for Box64; never executable for the host (a host call into it must fault, see the port's signal handler)
++    setProtection_mmap(addr, size, PROT_READ | PROT_WRITE | PROT_EXEC);
++    mprotect((void*)(addr & ~(uintptr_t)(box64_pagesize - 1)),
++             ((addr + size + box64_pagesize - 1) & ~(uintptr_t)(box64_pagesize - 1)) - (addr & ~(uintptr_t)(box64_pagesize - 1)),
++             PROT_READ | PROT_WRITE);
++}
++
++void box64_embed_set_protection(uintptr_t addr, size_t size, int prot)
++{
++    setProtection_mmap(addr, size, prot);
++}
++
++// Guest -> host: the guest called (or jumped to) a host function. Arguments in SysV registers and on the guest stack,
++// the return address at [rsp]. The host function sees them in AAPCS64 registers: rdi..r9 -> x0..x5, the first two
++// stack words -> x6, x7, the following eight as stack arguments, xmm0-7 -> v0-v7.
++static void generic_call(x64emu_t* emu, uintptr_t fn, uint64_t* sp)
++{
++    uint64_t x[8] = {R_RDI, R_RSI, R_RDX, R_RCX, R_R8, R_R9, sp[0], sp[1]};
++    uint64_t out[6];
++    box64_embed_native_call(fn, x, &emu->xmm[0], sp + 2, 8, out);
++    R_RAX = out[0];
++    R_RDX = out[1];
++    memcpy(&emu->xmm[0], &out[2], 32);
++}
++
++int box64_embed_hostcall(x64emu_t* emu)
++{
++    uintptr_t a = R_RIP;
++    if (!box64_embed_is_host_code(a)) return 0;
++    __atomic_add_fetch(&hostcall_count, 1, __ATOMIC_RELAXED);
++    uint64_t* sp = (uint64_t*)R_RSP;
++    uint64_t ret = sp[0];
++    R_RSP += 8;
++    generic_call(emu, a, sp + 1);
++    R_RIP = ret;
++    return 1;
++}
++
++static void bridge_wrapper(x64emu_t* emu, uintptr_t fnc)
++{
++    // the bridge's own ret pops the return address: the arguments start above it
++    generic_call(emu, fnc, (uint64_t*)R_RSP + 1);
++}
++
++uintptr_t box64_embed_bridge(void* host_fn, const char* name)
++{
++    if (!host_fn) return 0;
++    return AddCheckBridge(my_context->system, bridge_wrapper, host_fn, 0, name);
++}
++
++uint64_t box64_embed_hostcall_count(void) { return hostcall_count; }
++
++// Host -> guest.
++x64emu_t* box64_embed_new_emu(void* stack, size_t stack_size)
++{
++    x64emu_t* emu = NewX64Emu(my_context, my_context->exit_bridge, (uintptr_t)stack, (int)stack_size, 0);
++    SetupX64Emu(emu, NULL);
++    return emu;
++}
++
++static size_t default_stack = 1024 * 1024;
++x64emu_t* box64_embed_current(void)
++{
++    x64emu_t* emu = thread_get_emu_no_create();
++    if (emu) return emu;
++    void* stack = mmap(NULL, default_stack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (stack == MAP_FAILED) { printf_log(LOG_NONE, "box64embed: no guest stack\n"); abort(); }
++    emu = box64_embed_new_emu(stack, default_stack);
++    thread_set_emu(emu);
++    return emu;
++}
++
++void box64_embed_set_current(x64emu_t* emu) { thread_set_emu(emu); }
++
++void box64_embed_set_segment(x64emu_t* emu, int fs, uintptr_t base)
++{
++    int seg = fs ? _FS : _GS;
++    emu->segs[seg] = 0;
++    emu->segs_offs[seg] = base;
++}
++
++uintptr_t box64_embed_get_segment(x64emu_t* emu, int fs)
++{
++    return emu->segs_offs[fs ? _FS : _GS];
++}
++
++void box64_embed_set_rsp(x64emu_t* emu, uintptr_t rsp) { R_RSP = rsp; }
++uintptr_t box64_embed_get_rsp(x64emu_t* emu) { return R_RSP; }
++
++void box64_embed_call(x64emu_t* emu, uintptr_t fn, const uint64_t* x, const void* q, const uint64_t* stack,
++                      int nstack, uint64_t* out)
++{
++    uint64_t save_rsp = R_RSP;
++    uint64_t* p;
++    R_RSP -= 8 * (uint64_t)(2 + nstack);
++    R_RSP &= ~(uint64_t)15;
++    p = (uint64_t*)R_RSP;
++    p[0] = x[6];
++    p[1] = x[7];
++    if (nstack) memcpy(p + 2, stack, 8 * (size_t)nstack);
++    R_RDI = x[0]; R_RSI = x[1]; R_RDX = x[2]; R_RCX = x[3]; R_R8 = x[4]; R_R9 = x[5];
++    if (q) memcpy(&emu->xmm[0], q, 128);
++    R_RAX = 8; // vector registers used, for variadic callees
++    DynaCall(emu, fn, 0);
++    out[0] = R_RAX;
++    out[1] = R_RDX;
++    memcpy(&out[2], &emu->xmm[0], 32);
++    R_RSP = save_rsp;
++}
++
++uint64_t box64_embed_call6(uintptr_t fn, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
++{
++    uint64_t x[8] = {a, b, c, d, e, f, 0, 0}, out[6];
++    box64_embed_call(box64_embed_current(), fn, x, NULL, NULL, 0, out);
++    return out[0];
++}
++
++/* One line of /proc/self/maps for an address, and the guest return address, to name what the guest jumped to. */
++void box64_embed_describe(const char* what, uintptr_t a)
++{
++    char line[512];
++    FILE* f = fopen("/proc/self/maps", "r");
++    int found = 0;
++    while (f && fgets(line, sizeof(line), f)) {
++        unsigned long lo, hi;
++        if (sscanf(line, "%lx-%lx", &lo, &hi) == 2 && a >= lo && a < hi) { found = 1; break; }
++    }
++    if (f) fclose(f);
++    x64emu_t* emu = thread_get_emu_no_create();
++    uintptr_t ret = emu ? *(uintptr_t*)R_RSP : 0;
++    printf_log(LOG_NONE, "embed: %s %p, return %p, map %s", what, (void*)a, (void*)ret, found ? line : "(none)\n");
++}
+diff --git a/src/embed_arm64.S b/src/embed_arm64.S
+new file mode 100644
+index 0000000..2b4ff94
+--- /dev/null
++++ b/src/embed_arm64.S
+@@ -0,0 +1,38 @@
++// void box64_embed_native_call(uintptr_t fn, const uint64_t* x, const void* q, const uint64_t* stack, uint64_t nstack, uint64_t* out)
++    .text
++    .global box64_embed_native_call
++    .type box64_embed_native_call, %function
++box64_embed_native_call:
++    stp x29, x30, [sp, -32]!
++    mov x29, sp
++    stp x19, x20, [sp, 16]
++    mov x19, x0
++    mov x20, x5
++    add x9, x4, 1
++    and x9, x9, ~1
++    lsl x9, x9, 3
++    sub sp, sp, x9
++    mov x10, 0
++1:  cmp x10, x4
++    b.ge 2f
++    ldr x11, [x3, x10, lsl 3]
++    str x11, [sp, x10, lsl 3]
++    add x10, x10, 1
++    b 1b
++2:  ldp q0, q1, [x2]
++    ldp q2, q3, [x2, 32]
++    ldp q4, q5, [x2, 64]
++    ldp q6, q7, [x2, 96]
++    mov x9, x1
++    ldp x0, x1, [x9]
++    ldp x2, x3, [x9, 16]
++    ldp x4, x5, [x9, 32]
++    ldp x6, x7, [x9, 48]
++    blr x19
++    stp x0, x1, [x20]
++    stp q0, q1, [x20, 16]
++    mov sp, x29
++    ldp x19, x20, [sp, 16]
++    ldp x29, x30, [sp], 32
++    ret
++    .size box64_embed_native_call, .-box64_embed_native_call
+diff --git a/src/emu/x64run.c b/src/emu/x64run.c
+index 9595a1a..90a2b7f 100644
+--- a/src/emu/x64run.c
++++ b/src/emu/x64run.c
+@@ -15,6 +15,9 @@
+ #include "x64emu.h"
+ #include "x64emu_private.h"
+ #include "x64run_private.h"
++#ifdef BOX64_EMBED
++#include "box64embed.h"
++#endif
+ #include "x64primop.h"
+ #include "x64trace.h"
+ #include "x87emu_private.h"
+@@ -88,6 +91,16 @@ x64emurun:
+             return 0;
+         }
+ #endif
++        #if !defined(TEST_INTERPRETER) && defined(BOX64_EMBED)
++        if(oldpage_exec!=(addr&~0xfffULL) && box64_embed_is_host_code(addr)) {
++            R_RIP = addr;
++            box64_embed_hostcall(emu);
++            addr = R_RIP;
++            if(emu->quit) goto fini;
++            if(step) return 0;
++            continue;
++        }
++        #endif
+         #ifndef TEST_INTERPRETER
+         if(oldpage_exec!=(addr&~0xfffULL)) {
+             oldpage_exec = (addr&~0xfffULL);
+diff --git a/src/include/box64embed.h b/src/include/box64embed.h
+new file mode 100644
+index 0000000..902f048
+--- /dev/null
++++ b/src/include/box64embed.h
+@@ -0,0 +1,31 @@
++#ifndef __BOX64EMBED_H_
++#define __BOX64EMBED_H_
++// Public API of Box64 embedded in the Dragon's Crown Pro Android port (plain C types only).
++#include <stdint.h>
++#include <stddef.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++typedef struct x64emu_s x64emu_t;
++int box64_embed_init(void);
++void box64_embed_add_guest_code(uintptr_t addr, size_t size);
++void box64_embed_set_protection(uintptr_t addr, size_t size, int prot);
++int box64_embed_is_guest_code(uintptr_t addr);
++int box64_embed_is_host_code(uintptr_t addr);
++int box64_embed_hostcall(x64emu_t* emu);
++uintptr_t box64_embed_bridge(void* host_fn, const char* name);
++uint64_t box64_embed_hostcall_count(void);
++x64emu_t* box64_embed_new_emu(void* stack, size_t stack_size);
++x64emu_t* box64_embed_current(void);
++void box64_embed_set_current(x64emu_t* emu);
++void box64_embed_set_segment(x64emu_t* emu, int fs, uintptr_t base);
++uintptr_t box64_embed_get_segment(x64emu_t* emu, int fs);
++void box64_embed_set_rsp(x64emu_t* emu, uintptr_t rsp);
++uintptr_t box64_embed_get_rsp(x64emu_t* emu);
++void box64_embed_call(x64emu_t* emu, uintptr_t fn, const uint64_t* x, const void* q, const uint64_t* stack, int nstack, uint64_t* out);
++void box64_embed_describe(const char* what, uintptr_t a);
++uint64_t box64_embed_call6(uintptr_t fn, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f);
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/os/emit_signals_linux.c b/src/os/emit_signals_linux.c
+index d8bd582..2664ddb 100644
+--- a/src/os/emit_signals_linux.c
++++ b/src/os/emit_signals_linux.c
+@@ -17,6 +17,9 @@
+ #include "debug.h"
+ #include "elfloader.h"
+ #include "emit_signals.h"
++#ifdef BOX64_EMBED
++#include "box64embed.h"
++#endif
+ #include "emu/x64emu_private.h"
+ #include "emu/x87emu_private.h"
+ #include "regs.h"
+@@ -117,6 +120,9 @@ void CheckExec(x64emu_t* emu, uintptr_t addr)
+     if (box64_pagesize != 4096)
+         return; // disabling the test, 4K pagesize simlation isn't good enough for this
+     while ((getProtection/*_fast*/(addr) & (PROT_EXEC | PROT_READ)) != (PROT_EXEC | PROT_READ)) {
++#ifdef BOX64_EMBED
++        box64_embed_describe("not executable for the guest", addr);
++#endif
+         R_RIP = addr; // incase there is a slight difference
+         EmitSignal(emu, X64_SIGSEGV, (void*)addr, 0xecec);
+     }
+diff --git a/src/wrapped/generated/functions_list.txt b/src/wrapped/generated/functions_list.txt
+index 647fee4..c959509 100644
+--- a/src/wrapped/generated/functions_list.txt
++++ b/src/wrapped/generated/functions_list.txt
+@@ -4263,6 +4263,7 @@
+ #() iFEpuvvppp -> iFEpuppp
+ wrappedalure:
+ wrappedalut:
++wrappedandroidshmem:
+ wrappedanl:
+ wrappedatk:
+ - vFp:

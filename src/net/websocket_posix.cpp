@@ -21,6 +21,12 @@
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 #include <openssl/ssl.h>
+#if defined(__ANDROID__)
+#include <dirent.h>
+#include <cstdio>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#endif
 
 #include "net/crypto.h"
 
@@ -233,6 +239,34 @@ private:
     friend std::unique_ptr<WebSocket> WebSocket::connect(const std::string&, int, std::string*);
 };
 
+#if defined(__ANDROID__)
+// Android keeps its trusted roots as one PEM file per certificate (hashed names OpenSSL's lookup does not use), in the
+// updatable Conscrypt module since Android 14 and in /system before. Load every file of the first folder that has any.
+void load_android_roots(SSL_CTX* context) {
+    static constexpr const char* kFolders[] = {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"};
+    X509_STORE* store = SSL_CTX_get_cert_store(context);
+    for (const char* folder : kFolders) {
+        DIR* dir = opendir(folder);
+        if (!dir) continue;
+        int loaded = 0;
+        while (const dirent* entry = readdir(dir)) {
+            if (entry->d_name[0] == '.') continue;
+            const std::string path = std::string(folder) + "/" + entry->d_name;
+            FILE* file = std::fopen(path.c_str(), "r");
+            if (!file) continue;
+            if (X509* cert = PEM_read_X509(file, nullptr, nullptr, nullptr)) {
+                loaded += X509_STORE_add_cert(store, cert) == 1;
+                X509_free(cert);
+            }
+            std::fclose(file);
+        }
+        closedir(dir);
+        ERR_clear_error(); // duplicate roots report an error that is harmless
+        if (loaded) return;
+    }
+}
+#endif
+
 } // namespace
 
 std::unique_ptr<WebSocket> WebSocket::connect(const std::string& url, int timeout_ms, std::string* error) {
@@ -250,6 +284,9 @@ std::unique_ptr<WebSocket> WebSocket::connect(const std::string& url, int timeou
             const std::string bundle =
                 system_ca_bundle([](const std::string& path) { return access(path.c_str(), R_OK) == 0; });
             if (!bundle.empty()) SSL_CTX_load_verify_locations(context, bundle.c_str(), nullptr);
+#if defined(__ANDROID__)
+            load_android_roots(context);
+#endif
             SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
             ssl = SSL_new(context);
         }

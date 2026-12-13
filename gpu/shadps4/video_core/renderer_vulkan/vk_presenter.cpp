@@ -25,6 +25,10 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -414,7 +418,15 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // the post process pass still sRGB encoded and has to be decoded there instead.
     pp_settings.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
-    if (graphics.smaa) {
+    bool apply_smaa = graphics.smaa;
+#ifdef __ANDROID__
+    const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const bool suspended = adaptive_smaa.Suspend(now_us, apply_smaa && graphics.adaptive_smaa && graphics.frame_rate == 60);
+    DcpSettings::Get().smaa_suspended.store(suspended, std::memory_order_relaxed);
+    apply_smaa &= !suspended;
+#endif
+    if (apply_smaa) {
         image_view = smaa_pass.Render(cmdbuf, draw_scheduler, image_view, image_size, !pp_settings.srgb_input);
     }
     fsr_settings.enable = graphics.fsr1;
@@ -655,6 +667,96 @@ void Presenter::ReportPresentGeometry(const Frame* frame, vk::Extent2D extent, c
     }
 }
 
+#ifdef __ANDROID__
+extern "C" int dcp_vsync_get(int64_t* last_ns, int64_t* period_ns);
+namespace {
+// dcp: DCP_PERF_DIAG=1 on Android: when each present's GPU work finishes, measured from the present call and from the
+// display's vsync grid; a frame that finishes past the compositor's latch is shown one refresh late.
+class GpuDoneProbe {
+public:
+    static GpuDoneProbe* Get(vk::Device device) {
+        static GpuDoneProbe* probe = [&]() -> GpuDoneProbe* {
+            const char* e = std::getenv("DCP_PERF_DIAG");
+            return e && *e == '1' ? new GpuDoneProbe(device) : nullptr;
+        }();
+        return probe;
+    }
+    void Submitted(vk::Fence fence) {
+        std::scoped_lock lk{mutex};
+        if (queue.size() < 16) {
+            queue.push_back({fence, Now()});
+        }
+        cv.notify_one();
+    }
+
+private:
+    struct Item {
+        vk::Fence fence;
+        int64_t presented;
+    };
+    explicit GpuDoneProbe(vk::Device device_) : device{device_} {
+        std::thread([this] { Run(); }).detach();
+    }
+    static int64_t Now() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+    void Run() {
+        std::array<u32, 16> lat{}, done_phase{}, present_phase{};
+        int64_t window_start = Now();
+        u32 count = 0;
+        for (;;) {
+            Item item;
+            {
+                std::unique_lock lk{mutex};
+                cv.wait(lk, [&] { return !queue.empty(); });
+                item = queue.front();
+                queue.pop_front();
+            }
+            if (device.waitForFences(item.fence, false, 100'000'000) != vk::Result::eSuccess) {
+                continue;
+            }
+            const int64_t done = Now();
+            ++lat[std::min<int64_t>((done - item.presented) / 2'000'000, 15)];
+            int64_t vsync, period;
+            if (dcp_vsync_get(&vsync, &period)) {
+                const auto phase = [&](int64_t t) {
+                    const int64_t two = 2 * period; // a 60 fps frame spans two refreshes
+                    return u32((((t - vsync) % two) + two) % two * 16 / two);
+                };
+                ++done_phase[phase(done)];
+                ++present_phase[phase(item.presented)];
+            }
+            ++count;
+            if (done - window_start >= 5'000'000'000) {
+                const auto line = [](const char* what, const std::array<u32, 16>& h) {
+                    std::string s;
+                    for (u32 v : h) {
+                        s += ' ' + std::to_string(v);
+                    }
+                    std::printf("GPU done: %s%s\n", what, s.c_str());
+                };
+                std::printf("GPU done: %u frames\n", count);
+                line("present->done (2 ms bins)", lat);
+                line("present phase (1/16 of 16.7 ms from vsync)", present_phase);
+                line("done phase (1/16 of 16.7 ms from vsync)", done_phase);
+                lat = {};
+                done_phase = {};
+                present_phase = {};
+                count = 0;
+                window_start = done;
+            }
+        }
+    }
+    vk::Device device;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<Item> queue;
+};
+} // namespace
+#endif
+
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
     // Free the frame for reuse (a reused frame was taken out of the queue by PrepareLastFrame).
     const auto free_frame = [&] {
@@ -847,6 +949,11 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         presented = swapchain.Present();
     }
     if (presented) {
+#ifdef __ANDROID__
+        if (auto* probe = GpuDoneProbe::Get(instance.GetDevice())) {
+            probe->Submitted(frame->present_done);
+        }
+#endif
         DcpPresent::RecordPresent();
         if (gate.Presented()) {
             DcpPresent::g_progress.lifecycle = static_cast<int>(gate.Current());

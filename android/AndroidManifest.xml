@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dragon's Crown Pro PC, Android arm64 build from source (android/README.md). Its own package, so it installs next
+     to other builds. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.dcpsrc.android" android:versionCode="1" android:versionName="1.7.0-android">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="34" />
+    <uses-feature android:glEsVersion="0x00030000" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:allowNativeHeapPointerTagging="false" android:allowBackup="false" android:hasCode="true"
+        android:extractNativeLibs="true" android:hardwareAccelerated="true" android:isGame="true"
+        android:appCategory="game" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        <profileable android:shell="true"/>
+        <activity android:name="dev.dcpsrc.android.DcpActivity" android:exported="true"
+            android:screenOrientation="sensorLandscape" android:launchMode="singleInstance"
+            android:preferMinimalPostProcessing="true" android:resizeableActivity="false"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

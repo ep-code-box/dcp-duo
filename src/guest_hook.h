@@ -11,7 +11,11 @@
 extern "C" {
 #endif
 
+#if defined(__aarch64__) /* Android: guest code runs in Box64, host functions use the native ABI (android/) */
+#define GUEST_HOOK_ABI
+#else
 #define GUEST_HOOK_ABI __attribute__((sysv_abi))
+#endif
 
 /* The guest's registers at the hook, in memory order. A handler may change them: the stub loads them back. rbp and
  * the other callee-saved ones are here too, because the hooked code keeps its locals behind them. */

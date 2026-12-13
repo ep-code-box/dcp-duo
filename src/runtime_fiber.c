@@ -1,6 +1,7 @@
 /* libSceFiber on Win32 fibers (adapted from HayatoG/gr2_pc) or, on Linux, on stacks from runtime_stack_acquire switched by
  * dcp_fiber_switch. Fibers share their thread's TEB / GS base, so the guest TCB stays per thread as on the PS4. */
 #include "runtime.h"
+#include "android_guest.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,9 @@ typedef struct HostFiber {
 #else
     void *stack, *sp; /* sp: saved stack pointer while the fiber is not running */
     size_t stack_size;
+#ifdef DCP_BOX64
+    void *host_stack, *context; /* the host stack switched by dcp_fiber_switch; the guest stack is `stack` */
+#endif
 #endif
     void *guest;
     FiberEntry entry;
@@ -43,6 +47,9 @@ static __thread struct {
     void *thread_fiber;
 #else
     void *thread_sp;
+#endif
+#ifdef DCP_BOX64
+    void *thread_context;
 #endif
     HostFiber *current;
     uint64_t *thread_return_out;
@@ -79,6 +86,75 @@ static int host_thread_prepare(void) {
 static void host_run_fiber(HostFiber *to) { SwitchToFiber(to->fiber); }
 static void host_switch_fiber(HostFiber *from, HostFiber *to) { (void)from; SwitchToFiber(to->fiber); }
 static void host_return_to_thread(HostFiber *from) { (void)from; SwitchToFiber(fiber_tls.thread_fiber); }
+#elif defined(DCP_BOX64)
+/* Android: each fiber has a host stack (switched by dcp_fiber_switch, arm64 callee-saved registers) and a Box64
+ * context on its guest stack; the thread's current context follows the running fiber. */
+void dcp_fiber_switch(void **save, void *to);
+void dcp_fiber_start(void);
+__asm__(".text\n.globl dcp_fiber_switch\n.type dcp_fiber_switch,%function\ndcp_fiber_switch:\n"
+        " sub sp, sp, #176\n"
+        " stp x19, x20, [sp]\n stp x21, x22, [sp, 16]\n stp x23, x24, [sp, 32]\n stp x25, x26, [sp, 48]\n"
+        " stp x27, x28, [sp, 64]\n stp x29, x30, [sp, 80]\n stp d8, d9, [sp, 96]\n stp d10, d11, [sp, 112]\n"
+        " stp d12, d13, [sp, 128]\n stp d14, d15, [sp, 144]\n mrs x9, fpcr\n str x9, [sp, 160]\n"
+        " mov x9, sp\n str x9, [x0]\n mov sp, x1\n"
+        " ldp x19, x20, [sp]\n ldp x21, x22, [sp, 16]\n ldp x23, x24, [sp, 32]\n ldp x25, x26, [sp, 48]\n"
+        " ldp x27, x28, [sp, 64]\n ldp x29, x30, [sp, 80]\n ldp d8, d9, [sp, 96]\n ldp d10, d11, [sp, 112]\n"
+        " ldp d12, d13, [sp, 128]\n ldp d14, d15, [sp, 144]\n ldr x9, [sp, 160]\n msr fpcr, x9\n"
+        " add sp, sp, #176\n ret\n"
+        ".size dcp_fiber_switch,.-dcp_fiber_switch\n"
+        ".globl dcp_fiber_start\n.type dcp_fiber_start,%function\ndcp_fiber_start:\n"
+        " mov x0, x19\n blr x20\n brk #0\n"
+        ".size dcp_fiber_start,.-dcp_fiber_start\n");
+#define FIBER_HOST_STACK (1024u * 1024u)
+static void fiber_main(HostFiber *f) {
+    f->entry(f->arg_on_initialize, f->arg_to_deliver);
+    fiber_returned(f);
+}
+static int host_fiber_create(HostFiber *f, size_t size) {
+    f->stack_size = (size + 16383) & ~(size_t)16383;
+    f->stack = runtime_stack_acquire(f->stack_size);
+    if (!f->stack) return 0;
+    f->host_stack = runtime_stack_acquire(FIBER_HOST_STACK);
+    if (!f->host_stack) { runtime_stack_release(f->stack, f->stack_size); return 0; }
+    void *previous = dcp_android_current_context();
+    f->context = dcp_android_thread_context(f->stack, f->stack_size);
+    dcp_android_set_current_context(previous);
+    /* The first switch loads x19 = fiber, x20 = fiber_main, x30 = dcp_fiber_start and the default FPCR. */
+    uint64_t *frame = (uint64_t *)((char *)f->host_stack + FIBER_HOST_STACK - 176);
+    memset(frame, 0, 176);
+    frame[0] = (uint64_t)(uintptr_t)f;
+    frame[1] = (uint64_t)(uintptr_t)fiber_main;
+    frame[11] = (uint64_t)(uintptr_t)dcp_fiber_start;
+    f->sp = frame;
+    return 1;
+}
+static void host_fiber_destroy(HostFiber *f) {
+    runtime_stack_release(f->stack, f->stack_size);
+    runtime_stack_release(f->host_stack, FIBER_HOST_STACK);
+}
+static int host_thread_prepare(void) { return 1; }
+/* A fiber's guest TLS is its thread's: copied from the thread context when it starts running. */
+extern void dcp_android_copy_tls(void *to, void *from);
+static void enter_context(HostFiber *to) {
+    dcp_android_copy_tls(to->context, fiber_tls.thread_context);
+    dcp_android_set_current_context(to->context);
+}
+static void host_run_fiber(HostFiber *to) {
+    fiber_tls.thread_context = dcp_android_current_context();
+    enter_context(to);
+    dcp_fiber_switch(&fiber_tls.thread_sp, to->sp);
+    dcp_android_set_current_context(fiber_tls.thread_context);
+}
+static void host_switch_fiber(HostFiber *from, HostFiber *to) {
+    enter_context(to);
+    dcp_fiber_switch(&from->sp, to->sp);
+    dcp_android_set_current_context(from->context);
+}
+static void host_return_to_thread(HostFiber *from) {
+    dcp_android_set_current_context(fiber_tls.thread_context);
+    dcp_fiber_switch(&from->sp, fiber_tls.thread_sp);
+    dcp_android_set_current_context(from->context);
+}
 #else
 /* dcp_fiber_switch(&save, to): pushes the callee-saved registers and the SSE/x87 control words on the current stack,
  * stores its pointer in *save and continues on `to`, a stack prepared the same way. */

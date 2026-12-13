@@ -72,9 +72,15 @@ struct Event {
 };
 
 inline bool ShouldEnable(std::uint32_t vendor_id, const char* env_value) {
+#ifndef __ANDROID__
+    // On Android every GPU is a Qualcomm one; the per-draw bookkeeping costs the command thread there, so only
+    // DCP_ISSUE84_DIAG=1 turns it on.
     if (vendor_id == kQualcommVendorId) {
         return true;
     }
+#else
+    (void)vendor_id;
+#endif
     return env_value && env_value[0] == '1' && env_value[1] == '\0';
 }
 

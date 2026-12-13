@@ -64,7 +64,8 @@
 #include "simulate_crash.h"
 #include "lzcnt_compat.h"
 #include "discord_presence.h"
-#if !defined(__x86_64__) || !defined(__GNUC__)
+#include "android_guest.h"
+#if (!defined(__x86_64__) && !defined(DCP_BOX64)) || !defined(__GNUC__)
 #error Dragon's Crown Pro PC requires x86-64 GCC or Clang (including MinGW).
 #endif
 #ifdef _WIN32
@@ -78,12 +79,22 @@
 #include <signal.h>
 #include <ucontext.h>
 #include <fcntl.h>
+#include "dungeon_objects.h"
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #endif
 
+#if defined(DCP_BOX64)
+#define UC_PC(uc) ((uc)->uc_mcontext.pc)
+#define UC_FP(uc) ((uc)->uc_mcontext.regs[29])
+#define UC_ARG0(uc) ((uc)->uc_mcontext.regs[0])
+#else
+#define UC_PC(uc) ((uc)->uc_mcontext.gregs[REG_RIP])
+#define UC_FP(uc) ((uc)->uc_mcontext.gregs[REG_RBP])
+#define UC_ARG0(uc) ((uc)->uc_mcontext.gregs[REG_RDI])
+#endif
 typedef struct { uint64_t address, size, flags; } Segment;
 typedef struct { uint64_t target, kind, value, addend; } Reloc;
 static char (*names)[128];
@@ -157,7 +168,13 @@ static void protect(void *p, size_t size, unsigned flags) {
     if (!VirtualProtect(p, size, mode, &old)) fail("VirtualProtect failed");
     FlushInstructionCache(GetCurrentProcess(), p, size);
 #else
+#if defined(DCP_BOX64)
+    /* Guest code: executable for Box64 only; the host faults into dcp_android_fault when it calls guest code. */
+    if (flags & 1) { dcp_android_guest_code(p, size); return; }
+    int mode = ((flags & 4) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE : 0);
+#else
     int mode = ((flags & 4) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE : 0) | ((flags & 1) ? PROT_EXEC : 0);
+#endif
     if (mprotect(p, size, mode)) fail("mprotect failed");
 #endif
 }
@@ -177,7 +194,9 @@ static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argu
     runtime_log_flush();
     _exit(20); /* no destructors: GPU, audio and guest threads are still running */
 }
-#ifndef _WIN32
+#if defined(DCP_BOX64)
+#define enter_on_stack dcp_android_enter_on_stack
+#elif !defined(_WIN32)
 /* enter_on_stack(entry, arg0, arg1, stack_top): call entry(arg0,arg1) on a new stack. */
 void enter_on_stack(void *entry, void *arg0, void *arg1, void *top);
 __asm__(".text\n.globl enter_on_stack\nenter_on_stack:\n"
@@ -371,6 +390,9 @@ static void fault(int sig, siginfo_t *info, void *context) {
         pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
         siglongjmp(*recover, 1);
     }
+#if defined(DCP_BOX64)
+    if (dcp_android_fault(sig, info, context)) return;
+#else
     if (sig == SIGILL) {
         static const int order[16] = {REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
                                       REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15};
@@ -386,10 +408,11 @@ static void fault(int sig, siginfo_t *info, void *context) {
             return;
         }
     }
+#endif
     runtime_log_mark_crash();
     /* The process is terminating: dladdr/snprintf are acceptable here. */
     ucontext_t *uc = context;
-    uintptr_t rip = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+    uintptr_t rip = (uintptr_t)UC_PC(uc);
     char line[512];
     Dl_info where;
     snprintf(line, sizeof(line), "Crash: startup phase: %s\n", dcp_startup_phase_current());
@@ -434,11 +457,11 @@ static void write_hex(char *out, uint64_t v) {
 }
 static void dump_frames(ucontext_t *uc) {
     char line[] = "  tid=0000000000000000 rip=0000000000000000 image-relative=0000000000000000 host-relative=0000000000000000\n";
-    uintptr_t rip=(uintptr_t)uc->uc_mcontext.gregs[REG_RIP], rbp=(uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+    uintptr_t rip=(uintptr_t)UC_PC(uc), rbp=(uintptr_t)UC_FP(uc);
     uint64_t tid=(uint64_t)gettid();
     /* First argument register: the lock address when a thread waits on a futex. */
     char arg[]="  tid=0000000000000000 rdi=0000000000000000\n";
-    write_hex(arg+6,tid); write_hex(arg+27,(uint64_t)uc->uc_mcontext.gregs[REG_RDI]);
+    write_hex(arg+6,tid); write_hex(arg+27,(uint64_t)UC_ARG0(uc));
     { ssize_t written_=write(2,arg,sizeof(arg)-1); (void)written_; }
     for (int depth=0; depth<24; ++depth) {
         write_hex(line+6,tid); write_hex(line+27,rip); write_hex(line+59,rip-(uintptr_t)image); write_hex(line+90,rip-exe_base);
@@ -814,8 +837,13 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     /* Keep host heap objects handed to the guest (thread handles, TLS) in the
        non-PIE brk heap, i.e. below 1 TiB: the guest packs pointers into 40 bits. */
+#if defined(DCP_BOX64)
+    /* Android arm64 user space ends at 512 GiB (39-bit): every host pointer fits the guest's 40 bits. */
+    dcp_android_guest_init();
+#else
     mallopt(M_ARENA_MAX,1);
     mallopt(M_MMAP_THRESHOLD,32*1024*1024);
+#endif
 #endif
     /* The PS4 user range must stay free of host allocations (GPU driver, heaps). */
     runtime_memory_reserve();
@@ -987,7 +1015,11 @@ int main(int argc, char **argv) {
         character_highlight_set_forward(discord_presence ? party_hook_observe_unit : NULL);
         runtime_cheats_set_player_observer(character_highlight_observe_unit);
     }
+#if defined(__ANDROID__)
+    runtime_cheats_set_online(0); /* Android: cheats lock only inside an online room (runtime_matching2) */
+#else
     runtime_cheats_set_online(runtime_online_play_enabled());
+#endif
     runtime_cheats_set_use_sink(cheat_used);
     runtime_cheats_set_benefit_sink(cheat_benefit);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
@@ -1034,7 +1066,11 @@ int main(int argc, char **argv) {
     page_size = (size_t)sysconf(_SC_PAGESIZE);
     struct sigaction sa = {0}; sa.sa_sigaction = fault; sa.sa_flags = SA_SIGINFO;
     sigemptyset(&sa.sa_mask);
+#if defined(DCP_BOX64)
+    dcp_android_install_fault_handler(fault);
+#else
     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+#endif
     Dl_info self_info;
     if (dladdr((void *)main,&self_info)) exe_base=(uintptr_t)self_info.dli_fbase;
     struct sigaction dump = {0}; dump.sa_sigaction = thread_dump; dump.sa_flags = SA_SIGINFO|SA_RESTART;
@@ -1246,6 +1282,9 @@ int main(int argc, char **argv) {
                         : (uintptr_t)image + relocs[i].value;
         if (relocs[i].kind) {
             uintptr_t resolved = runtime_resolve(names[relocs[i].value], relocs[i].kind == 2);
+#if defined(DCP_BOX64)
+            if (resolved && relocs[i].kind == 1) resolved = dcp_android_host_callable(resolved, names[relocs[i].value]);
+#endif
             if (resolved) value = resolved + relocs[i].addend;
             else if (native_libc && bindings[relocs[i].value]) {
                 uint64_t address=bindings[relocs[i].value];
@@ -1294,6 +1333,7 @@ int main(int argc, char **argv) {
             exit_game_located=dcp_resolve_exit_game(&game_build,&view,&exit_game_sites,exit_game_failure,sizeof(exit_game_failure));
         if (known_build)
             early_story_located=dcp_resolve_early_story(&game_build,&view,&early_story_sites,early_story_failure,sizeof(early_story_failure));
+        dungeon_objects_set_image(image,size);
         if (known_build) ai_cooking_failure=ai_cooking_locate(image,size,build_key,&ai_cooking_sites);
     }
     if (check_imports) {
@@ -1466,7 +1506,14 @@ int main(int argc, char **argv) {
     ai_cooking_set_enabled(dcp_ai_companion_cooking(settings_file));
     ai_cooking_set_assist_observer(cheat_used);
     dcpgpu_set_feature(DCP_GPU_FEATURE_AI_COMPANION_COOKING,
-                       ai_cooking_stub_area && ai_cooking_install(image,size,entry,build_key,online_play,
+                       ai_cooking_stub_area && ai_cooking_install(image,size,entry,build_key,
+#if defined(__ANDROID__)
+                                                                  /* Android: installed with Online Play on too; a camp with a
+                                                                   * remote player keeps it off at run time (manager frame) */
+                                                                  0,
+#else
+                                                                  online_play,
+#endif
                                                                   ai_cooking_failure ? NULL : &ai_cooking_sites,ai_cooking_failure,
                                                                   image+round_page(size)+ai_cooking_stub_offset,ai_cooking_stub_area));
     if (app0) install_text_translation(settings_file,paths.image_dir,app0,image,size,entry,image+round_page(size)+message_stub_offset,
@@ -1542,7 +1589,11 @@ int main(int argc, char **argv) {
     enum { MAIN_STACK=8*1024*1024 };
     unsigned char *stack=runtime_low_map(MAIN_STACK,PROT_READ|PROT_WRITE);
     if (!stack) fail("cannot allocate guest main stack");
+#if defined(DCP_BOX64)
+    dcp_adpf_add_current_thread("game main");
+#endif
     enter_on_stack(image+entry,&params,(void *)guest_exit,stack+MAIN_STACK-64);
 #endif
     fail("entry unexpectedly returned");
+    return 1;
 }

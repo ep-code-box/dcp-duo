@@ -56,6 +56,40 @@ void runtime_online_page_update(RuntimeOnlinePage *page);
 /* Starts the launcher's Connection test on a worker thread; ignored while one runs. */
 void runtime_online_page_run_test(void);
 
+/* The Android dashboard's Online tab: what the Online page shows plus friend requests and room codes, and the actions
+ * the launcher has on a PC (friend requests by code, accepting and declining them, joining a room by its code). */
+#define RUNTIME_ONLINE_DASH_MAX_ROWS 32
+typedef struct {
+    char account[24]; /* names the player in requests; never shown */
+    char name[24];
+    int online;
+    int in_room;
+    int incompatible;
+} RuntimeOnlineDashPlayer;
+
+typedef struct {
+    int active;
+    int link; /* RUNTIME_ONLINE_LINK_* */
+    char name[24];
+    char friend_code[16];
+    char room_code[12]; /* the room this player is in; empty outside one */
+    char join_code[12]; /* the room the game's next search looks for; empty for a normal search */
+    int notice;         /* 0 none, 1 request sent, 2 now friends, 3 answered, 4 refused */
+    char notice_name[24];
+    char notice_code[24]; /* the lobby's code when refused */
+    int friends_known;
+    int friend_count, incoming_count, outgoing_count;
+    RuntimeOnlineDashPlayer friends[RUNTIME_ONLINE_DASH_MAX_ROWS];
+    RuntimeOnlineDashPlayer incoming[RUNTIME_ONLINE_DASH_MAX_ROWS];
+    RuntimeOnlineDashPlayer outgoing[RUNTIME_ONLINE_DASH_MAX_ROWS];
+} RuntimeOnlineDash;
+
+void runtime_online_dash_update(RuntimeOnlineDash *dash);
+void runtime_online_dash_refresh(void);
+void runtime_online_dash_add_friend(const char *code);
+void runtime_online_dash_answer(const char *account, int accept);
+void runtime_online_dash_set_join_code(const char *code);
+
 #ifdef __cplusplus
 }
 #endif

@@ -17,7 +17,7 @@ union SDL_Event;
 
 namespace Frontend {
 
-enum class WindowSystemType : u8 { Headless, Windows, X11, Wayland, Metal };
+enum class WindowSystemType : u8 { Headless, Windows, X11, Wayland, Metal, Android };
 
 struct WindowSystemInfo {
     void* display_connection = nullptr;
@@ -52,6 +52,11 @@ public:
     }
     SDL_Window* GetSDLWindow() const { return window; }
     WindowSystemInfo GetWindowInfo() const { return window_info; }
+#ifdef __ANDROID__
+    /// The activity's current ANativeWindow (null while the app is in the background). SDL replaces it on every
+    /// return to the foreground, so a Vulkan surface made from an older one is lost.
+    void* CurrentNativeWindow() const;
+#endif
     bool IsOpen() const { return is_open.load(std::memory_order_relaxed); }
     /// Processes pending window events. Returns false once the user closed the window.
     bool PollEvents();

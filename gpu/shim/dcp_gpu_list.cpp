@@ -20,6 +20,10 @@
 #include "video_core/renderer_vulkan/vk_compat_device.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
+#ifdef __ANDROID__
+extern "C" PFN_vkGetInstanceProcAddr dcp_android_vk_gipa(void);
+#endif
+
 namespace {
 
 // Kept for the life of the process: the game's own instance loads the same driver modules afterwards.
@@ -36,6 +40,9 @@ public:
     }
 
     bool OpenLoader() override {
+#ifdef __ANDROID__
+        return dcp_android_vk_gipa() != nullptr;
+#endif
         if (!g_loader || !g_loader->success()) {
             g_loader = std::make_unique<vk::detail::DynamicLoader>();
         }
@@ -43,7 +50,11 @@ public:
     }
 
     bool LoadEntryPoints() override {
+#ifdef __ANDROID__
+        const auto get_proc = dcp_android_vk_gipa();
+#else
         const auto get_proc = g_loader->getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
+#endif
         if (!get_proc) {
             return false;
         }

@@ -332,7 +332,14 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
         physical_device, compat.Modern() || compat.UsesExtension(VulkanCompat::Ext::FormatFeatureFlags2));
     CollectDeviceParameters();
     LogCompatibility();
+#ifdef __ANDROID__
+    // dcp: Turnip (the default) and the Qualcomm driver keep their own pipeline caches: a cache for one driver
+    // is useless to the other, and sharing a folder cleared it on every switch.
+    Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat) +
+                                    (driver_id == vk::DriverId::eQualcommProprietary ? "-qcom" : ""));
+#else
     Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat));
+#endif
     SetHostShaderTarget(!compat.Modern());
     ASSERT_MSG(compat.supported, "Vulkan Compatibility {}: {} cannot run the renderer; missing: {}",
                VulkanCompat::ProfileName(request.profile), GetModelName(), VulkanCompat::Join(compat.missing));
@@ -515,6 +522,10 @@ bool Instance::CreateDevice() {
                         reported.pipeline_binary.pipelineBinaries &&
                         add_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
     maintenance_8 = add_extension(VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
+#ifdef __ANDROID__
+    display_timing = add_extension(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    std::printf("Vsync: VK_GOOGLE_display_timing %s\n", display_timing ? "on" : "unavailable");
+#endif
     attachment_feedback_loop =
         !render_passes && add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
     if (attachment_feedback_loop) {

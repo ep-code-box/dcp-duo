@@ -62,6 +62,8 @@ typedef struct {
     float x, y, z, hit_x, hit_y, hit_z;
     float touch_x, touch_y; /* the native touch test's point: (x + hit_x, y + hit_y + z + hit_z) */
     int positioned;         /* the touch point is not the spawn origin */
+    int has_rect;           /* cookware, plate, food: rect is the native hover rectangle in the cursor's space */
+    float rect[4];          /* x1, y1, x2, y2 (x1 <= x2, y1 <= y2) */
     int linked;             /* station/carrier/cookware/plate: the unit it holds (+0x38c0), -1 */
     int target;             /* food: the unit it was released toward (+0x3bb8), -1 */
     int level;              /* cookware: -1 empty, 0..4 */
@@ -105,7 +107,14 @@ typedef struct {
 typedef struct {
     float stick_x, stick_y; /* -1..1 */
     int button;             /* the camp confirm (native action 0x2a) held this frame */
+    /* Touch: the cursor is put at (touch_x, touch_y) this frame instead of being steered there. The camp's hover test reads
+     * the cursor's point (+0x3f0) every frame, so a placed cursor hovers its target the way a touch on it would. */
+    int touch;
+    float touch_x, touch_y;
 } AiCookInput;
+
+/* Touch placement (default on) or the stick steering of the first version, for every driven seat. */
+void ai_cooking_set_touch(int enabled);
 
 typedef struct {
     uint32_t seed;
@@ -147,6 +156,30 @@ typedef struct {
     int bonus[2][4];
     float seasoning[5];
 } AiCookFood;
+/* The game's food record of an item (read at start-up), NULL when unknown. */
+/* The player's order from the bottom screen: the player's cursor cooks `item` (an ingredient) in a frying pan (variant
+ * 0) or a cooking pot (1) and queues up to four dishes for 1P; any other item cancels. Any thread.
+ * The status is one of AiCookOrderState; reason is an English literal for the last end ("served", "cancelled", ...). */
+typedef enum {
+    AI_COOK_ORDER_NONE,
+    AI_COOK_ORDER_RUNNING,
+    AI_COOK_ORDER_DONE,
+    AI_COOK_ORDER_CANCELLED,
+    AI_COOK_ORDER_FAILED
+} AiCookOrderState;
+void ai_cooking_order(int item, int variant);
+int ai_cooking_order_count(void);
+int ai_cooking_order_status(int *item, int *variant, const char **reason);
+/* While an order runs: 0 getting the ingredient into the cookware, 1 cooking (level in *level, 0..3), 2 carrying the dish
+ * to a plate. Any thread. */
+int ai_cooking_order_phase(int *level);
+/* Opt-in test capture into the current game log; off at startup, not persisted. Any thread. */
+void ai_cooking_set_recording(int on);
+int ai_cooking_recording(void);
+/* Native virtual-pad edges, only captured while test recording is on. */
+void ai_cooking_record_input(int seat, int held, int pressed, int released);
+
+const AiCookFood *ai_cooking_food(int item);
 void ai_cooking_set_food_table(const AiCookFood *foods, int first_item, int count);
 
 /* One camp: call begin when it opens, frame once per simulation frame, end when it closes. */
@@ -209,6 +242,7 @@ enum {
     AI_COOK_SITE_CONFIRM_PAD,
     AI_COOK_SITE_STATION_CLICK,
     AI_COOK_SITE_PLATE_CLICK,
+    AI_COOK_SITE_HELD_DEVICE_MOTION,
     AI_COOK_SITE_COUNT
 };
 
@@ -236,9 +270,17 @@ void ai_cooking_set_profiles_for_tests(const int8_t profiles[AI_COOK_SEATS]);
 /* For the tests: selects a build without patching anything and runs one site's handler on host memory. */
 int ai_cooking_select_build_for_tests(const char *game);
 void ai_cooking_run_handler_for_tests(int site, GuestRegs *regs);
+/* The latest camp frame for the bottom-screen dashboard (any thread): the sequence number, 0 before the first camp. */
+unsigned ai_cooking_snapshot(AiCookWorld *out);
+/* Unique ingredients currently free on the camp table; excludes held, cooking and spawning objects. */
+int ai_cooking_available_ingredients(const AiCookWorld *world, int *items, int capacity);
 int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world);
 /* The raw button the virtual pad uses for the camp confirm, -1 before a pad was built. */
 int ai_cooking_confirm_button_for_tests(void);
+void ai_cooking_confirm_input_for_tests(int seat, int press);
+/* Test observer: place=1 sets a target, 2 maintains it during a stationary hold, 0 releases. */
+void ai_cooking_transform_for_tests(uint64_t function, uint64_t game);
+void ai_cooking_observe_cursor_for_tests(int seat, uint64_t cursor, uint64_t controller, int place, float x, float y);
 /* The game's food table: where it is (0 unless found exactly once), and its cooking times and values. */
 uint64_t ai_cooking_find_food_table(const uint8_t *image, uint64_t size);
 int ai_cooking_read_food_table(const uint8_t *image, uint64_t size, uint64_t table, AiCookFood *foods, int capacity,

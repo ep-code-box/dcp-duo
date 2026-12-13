@@ -99,7 +99,19 @@ struct PageLink {
     std::string friend_code;
     bool friends_known = false;
     std::vector<OnlinePlayer> friends;
+    // the Android dashboard's Online tab
+    std::vector<OnlinePlayer> incoming, outgoing;
+    std::string room_code; // the room this player is in, for friends to join by code
+    std::string join_code; // the room the game's next search looks for
+    int notice = 0;        // PAGE_NOTICE_*: the last friend request or answer from the tab
+    std::string notice_name, notice_code;
 };
+enum { PAGE_NOTICE_NONE, PAGE_NOTICE_SENT, PAGE_NOTICE_FRIENDS, PAGE_NOTICE_ANSWERED, PAGE_NOTICE_REFUSED };
+// The Online tab's actions. These start the lobby link if needed; answers arrive through pump().
+void page_refresh();
+void page_add_friend(const std::string& code);
+void page_answer(const std::string& account, bool accept);
+void page_set_join_code(const std::string& code);
 // A copy of that state, taken under the port lock for the moment. Read only: the link, the requests and the lists are
 // the game's own to start, serve and refresh.
 PageLink page_link();

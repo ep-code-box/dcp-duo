@@ -19,7 +19,11 @@
 #include "runtime_online_page.h"
 #include "utf8.h"
 
+#if defined(__aarch64__) /* Android: guest code runs in Box64, host functions use the native ABI (android/) */
+#define DCP_SYSV
+#else
 #define DCP_SYSV __attribute__((sysv_abi))
+#endif
 
 extern "C" const char *runtime_symbol(const char *nid);
 
@@ -512,3 +516,65 @@ extern "C" void runtime_online_page_update(RuntimeOnlinePage* page) {
     page->test = test.running ? RUNTIME_ONLINE_TEST_RUNNING : test.done ? RUNTIME_ONLINE_TEST_DONE : RUNTIME_ONLINE_TEST_IDLE;
     if (test.done && !test.running) online::FillReport(*page, test.report);
 }
+
+namespace {
+template <size_t N>
+void FillDashRows(RuntimeOnlineDashPlayer (&out)[N], int& count, const std::vector<OnlinePlayer>& players) {
+    count = 0;
+    for (const OnlinePlayer& player : players) {
+        if (count >= int(N)) break;
+        RuntimeOnlineDashPlayer& row = out[count++];
+        online::CopyText(row.account, player.account);
+        online::CopyText(row.name, player.name);
+        row.online = player.online ? 1 : 0;
+        row.in_room = player.in_room ? 1 : 0;
+        row.incompatible = FriendStatusOf(player).incompatible ? 1 : 0;
+    }
+}
+} // namespace
+
+extern "C" void runtime_online_dash_update(RuntimeOnlineDash* dash) {
+    if (!dash) return;
+    std::memset(dash, 0, sizeof(*dash));
+    const online::Settings& s = online::settings();
+    dash->active = s.enabled ? 1 : 0;
+    online::CopyText(dash->name, s.enabled ? s.name : net::online_name(s.config.name));
+    if (!s.enabled) return;
+    const online::PageLink link = online::page_link();
+    dash->link = link.link;
+    online::CopyText(dash->friend_code, link.friend_code);
+    online::CopyText(dash->room_code, link.room_code);
+    online::CopyText(dash->join_code, link.join_code);
+    dash->notice = link.notice;
+    online::CopyText(dash->notice_name, link.notice_name);
+    online::CopyText(dash->notice_code, link.notice_code);
+    dash->friends_known = link.friends_known ? 1 : 0;
+    FillDashRows(dash->friends, dash->friend_count, link.friends);
+    FillDashRows(dash->incoming, dash->incoming_count, link.incoming);
+    FillDashRows(dash->outgoing, dash->outgoing_count, link.outgoing);
+}
+
+extern "C" void runtime_online_dash_refresh(void) { online::page_refresh(); }
+
+namespace {
+// Upper case, only the lobby's code letters (no I, O, 0, 1), at most `limit`.
+std::string CodeOf(const char* text, size_t limit) {
+    std::string out;
+    for (const char* p = text ? text : ""; *p && out.size() < limit; ++p) {
+        const char c = char(std::toupper(static_cast<unsigned char>(*p)));
+        if ((c >= 'A' && c <= 'Z' && c != 'I' && c != 'O') || (c >= '2' && c <= '9')) out += c;
+    }
+    return out;
+}
+} // namespace
+
+extern "C" void runtime_online_dash_add_friend(const char* code) {
+    const std::string clean = CodeOf(code, 8);
+    if (clean.size() == 8) online::page_add_friend(clean.substr(0, 4) + "-" + clean.substr(4));
+}
+
+extern "C" void runtime_online_dash_answer(const char* account, int accept) {
+    if (account && *account) online::page_answer(account, accept != 0);
+}
+
+extern "C" void runtime_online_dash_set_join_code(const char* code) { online::page_set_join_code(CodeOf(code, 8)); }

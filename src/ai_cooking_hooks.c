@@ -2,6 +2,7 @@
  * native cursor take them. The sites are located by their bytes; the layout holds only where the camp's code is the
  * code the layout was read from. */
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,11 +31,11 @@ typedef struct {
 
 #include "ai_cooking_regions.inc"
 
-static const uint8_t kSiteLengths[AI_COOK_SITE_COUNT] = {6, 6, 7, 8, 8, 5, 5, 5, 5, 5, 6, 6};
+static const uint8_t kSiteLengths[AI_COOK_SITE_COUNT] = {6, 6, 7, 8, 8, 5, 5, 5, 5, 5, 6, 6, 5};
 static const char *const kNames[AI_COOK_SITE_COUNT] = {
     "camp manager frame", "cursor pad",         "pad axis",          "cursor seat gate", "touch seat gate",
     "touch human test A", "touch human test B", "touch human test C", "confirm human test", "confirm pad",
-    "station click handler", "plate click handler"};
+    "station click handler", "plate click handler", "held device motion"};
 
 /* The callees the replaced calls stand for: the local-human test and the seat's pad lookup. */
 static const short kLocalHuman[] = {0x48, 0x8b, 0x8f, 0xe0, 0x21, 0x00, 0x00, 0x85, 0xc9, 0x75, 0x11, 0x48, 0x8d, 0x15, ANY, ANY,
@@ -53,6 +54,20 @@ static const short kHitYZ[] = {0xc5, 0xfa, 0x11, 0x45, 0xc0, 0xc5, 0xfa, 0x10, 0
                                0xfa, 0x58, 0x45, 0xc4, 0xc5, 0xfa, 0x11, 0x45, 0xc4, 0xc5, 0xfa, 0x10, 0x83, 0x08,
                                0x2c, 0x00, 0x00, 0xc5, 0xfa, 0x58, 0x45, 0xc8, 0xc5, 0xfa, 0x11, 0x45, 0xc8, 0xe8,
                                ANY,  ANY,  ANY,  ANY,  0x44, 0x0f, 0xbf, 0xab, 0x74, 0x02, 0x00, 0x00};
+
+/* In the held-confirm path, the original cursor update calls the physical device
+ * mover (0x3998d0 at 0x39a841 on HK 1.00). That routine ignores the virtual pad
+ * and reads the real touch device via global 0x45260, overwriting +0xabc/+0xac0.
+ * The existing complete cursor-region digest also covers this call and callee. */
+static const short kHeldDeviceWindow[] = {
+    0x41,0x8b,0x84,0x24,0xbc,0x0a,0x00,0x00,0x4c,0x89,0xe7,0x84,0xc9,
+    0x41,0x89,0x84,0x24,0xb4,0x0a,0x00,0x00,0x41,0x8b,0x84,0x24,0xc0,0x0a,0x00,0x00,
+    0x41,0x89,0x84,0x24,0xb8,0x0a,0x00,0x00,0x74,0x07,0xe8,ANY,ANY,ANY,ANY,
+    0xeb,0x05,0xe8,ANY,ANY,ANY,ANY};
+static const SiteWindow kHeldDeviceSite = {kHeldDeviceWindow, sizeof(kHeldDeviceWindow) / sizeof(short), 39};
+static const short kHeldDeviceEntry[] = {
+    0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x54,0x53,0x48,0x83,0xec,0x20,
+    0x49,0x89,0xfc,0x49,0x8b,0x04,0x24,0xff,0x90,0xb0,0x07,0x00,0x00};
 
 /* Where the sites were found in the builds whose executables were read; the other supported builds are searched. */
 typedef struct {
@@ -101,6 +116,7 @@ typedef struct {
         action_blocked, action_source, action_total, pad_buttons, button_size;
     uint32_t manager_tutorial, manager_hover_units, manager_score, object_step, object_ai, ai_unit, unit_id_getter;
     uint32_t controller_press_latch;
+    uint32_t controller_point, controller_velocity, cursor_point_copy;
     uint32_t plate_bites, food_target, food_quality;
     uint32_t station_controls[2]; /* min x, min y, max x, max y of the stir and remove controls */
     int stir_level_limit;
@@ -132,6 +148,9 @@ static const Layout kLayout = {
     .manager_tutorial = 0x5d, .manager_hover_units = 0xae0, .manager_score = 0xaec, .object_step = 0x104,
     .object_ai = 0x9b8, .ai_unit = 0x70, .unit_id_getter = 0xf8,
     .controller_press_latch = 0xb1b,
+    /* The cursor update (0x39a332 in CUSA10209 1.00): the controller's own point += velocity, converted to the camp's space
+     * (0x56f5e0) and stored in the cursor at +0x38fc and +0x3f0, only on frames the stick moved it. */
+    .controller_point = 0xabc, .controller_velocity = 0xac4, .cursor_point_copy = 0x38fc,
     .plate_bites = 0x3bb8, .food_target = 0x3bb8, .food_quality = 0x3bbc,
     .station_controls = {0x3bbc, 0x3bd0},
     .stir_level_limit = 3,
@@ -225,12 +244,13 @@ const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *g
     if (!image) return "no game image";
     for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) {
         uint64_t at = 0;
-        const int matches = count_window(image, size, kWindows[i].bytes, kWindows[i].count, &at);
+        const SiteWindow *window = i == AI_COOK_SITE_HELD_DEVICE_MOTION ? &kHeldDeviceSite : &kWindows[i];
+        const int matches = count_window(image, size, window->bytes, window->count, &at);
         if (matches != 1) {
             snprintf(reason, sizeof(reason), "the %s site was %s", kNames[i], matches ? "found more than once" : "not found");
             return reason;
         }
-        out->sites[i] = (uint32_t)(at + kWindows[i].anchor);
+        out->sites[i] = (uint32_t)(at + window->anchor);
         if (known->sites[i] && out->sites[i] != known->sites[i]) {
             snprintf(reason, sizeof(reason), "the %s site is not where this build's executable has it", kNames[i]);
             return reason;
@@ -243,6 +263,9 @@ const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *g
     for (int i = AI_COOK_SITE_HUMAN_TOUCH_A; i <= AI_COOK_SITE_HUMAN_CONFIRM; ++i)
         if (!calls_shape(image, size, out->sites[i], kLocalHuman, sizeof(kLocalHuman) / sizeof(*kLocalHuman)))
             return "a replaced call does not reach the local-human test";
+    if (!calls_shape(image, size, out->sites[AI_COOK_SITE_HELD_DEVICE_MOTION], kHeldDeviceEntry,
+                     sizeof(kHeldDeviceEntry) / sizeof(*kHeldDeviceEntry)))
+        return "the held-device motion call differs";
     if (!calls_shape(image, size, out->sites[AI_COOK_SITE_CONFIRM_PAD], kSeatPad, sizeof(kSeatPad) / sizeof(*kSeatPad)))
         return "the confirm pad call does not reach the seat's pad lookup";
     const uint32_t manager = out->sites[AI_COOK_SITE_MANAGER_FRAME];
@@ -311,6 +334,34 @@ static SeatCounters counters[AI_COOK_SEATS];
 static const uint32_t kZero = 0;
 static AiCookWorld camp_world;
 static int camp_world_ready;
+typedef uint64_t (GUEST_HOOK_ABI *PointTransform)(uint64_t, int32_t, int32_t, uint64_t);
+static PointTransform point_transform;
+static uint64_t point_game;
+static struct { int source, destination; float origin[2], dx[2], dy[2]; } point_maps[16];
+static int point_map_count;
+static struct { uint64_t cursor; int valid; float x, y; } touch_anchor[AI_COOK_SEATS];
+
+/* The camp as the bottom-screen dashboard reads it: a copy per frame under a sequence lock (odd while writing). */
+static AiCookWorld published_world;
+static atomic_uint published_seq;
+static void publish_world(const AiCookWorld *w) {
+    unsigned s = atomic_load_explicit(&published_seq, memory_order_relaxed);
+    atomic_store_explicit(&published_seq, s + 1, memory_order_release);
+    published_world = *w;
+    atomic_store_explicit(&published_seq, s + 2, memory_order_release);
+}
+
+/* Copies the latest camp; returns its sequence number (changes every camp frame), or 0 when no camp was ever read. */
+unsigned ai_cooking_snapshot(AiCookWorld *out) {
+    for (int tries = 0; tries < 8; ++tries) {
+        unsigned a = atomic_load_explicit(&published_seq, memory_order_acquire);
+        if (a & 1u) continue;
+        *out = published_world;
+        atomic_thread_fence(memory_order_acquire);
+        if (atomic_load_explicit(&published_seq, memory_order_relaxed) == a) return a;
+    }
+    return 0;
+}
 
 int ai_cooking_available(void) {
     return installed;
@@ -439,8 +490,11 @@ static void press_confirm(int seat, int press) {
     uint8_t *button = pads[seat] + l->pad_buttons + (uint32_t)confirm_raw * l->button_size;
     button[0] = (uint8_t)(press != 0);
     button[1] = (uint8_t)(press && !was);
-    button[3] = 0;
-    button[4] = (uint8_t)(!press && was);
+    /* Native action release (0x445b0 in CUSA10209 1.00) reads pad + raw*5 + 0x2b,
+     * i.e. button[3]. Writing [4] made held presses visible but never delivered their release. */
+    button[3] = (uint8_t)(!press && was);
+    button[4] = 0;
+    if (press != was) ai_cooking_record_input(seat, button[0], button[1], button[3]);
 }
 
 static AiCookGroup group_of(int subtype, int *index) {
@@ -491,6 +545,95 @@ static int in_control(const float r[4], float x, float y) {
     return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
 }
 
+/* Native cursor update 0x39a3ce maps controller layer 41 to actor layer 40.
+ * Cooking objects can be in another layer. Use that same native transform instead
+ * of mixing world positions, cursor positions, and an untrained regression fit.
+ * Only affine coefficients per layer pair are cached, for this manager frame. */
+static int map_point(int destination, int source, float x, float y, float out[2]) {
+    if (!point_transform || !point_game) return 0;
+    int index = 0;
+    while (index < point_map_count && (point_maps[index].source != source || point_maps[index].destination != destination)) ++index;
+    if (index == point_map_count) {
+        if (index == 16) return 0;
+        float a[2], b[2], c[2], in[2] = {0, 0};
+        point_transform((uint64_t)(uintptr_t)a, destination, source, (uint64_t)(uintptr_t)in);
+        in[0] = 64;
+        point_transform((uint64_t)(uintptr_t)b, destination, source, (uint64_t)(uintptr_t)in);
+        in[0] = 0; in[1] = 64;
+        point_transform((uint64_t)(uintptr_t)c, destination, source, (uint64_t)(uintptr_t)in);
+        for (int axis = 0; axis < 2; ++axis) {
+            if (!isfinite(a[axis]) || !isfinite(b[axis]) || !isfinite(c[axis])) return 0;
+            point_maps[index].origin[axis] = a[axis];
+            point_maps[index].dx[axis] = (b[axis] - a[axis]) / 64;
+            point_maps[index].dy[axis] = (c[axis] - a[axis]) / 64;
+        }
+        point_maps[index].source = source; point_maps[index].destination = destination;
+        ++point_map_count;
+    }
+    for (int axis = 0; axis < 2; ++axis)
+        out[axis] = point_maps[index].origin[axis] + point_maps[index].dx[axis] * x + point_maps[index].dy[axis] * y;
+    return isfinite(out[0]) && isfinite(out[1]);
+}
+
+static int native_controller_point(float x, float y, float out[2]) {
+    if (!point_game) return 0;
+    const int screen = i32_at(point_game + 0x74) * 0x2b;
+    float a[2], b[2], c[2];
+    if (!map_point(40 + screen, 41 + screen, 0, 0, a) ||
+        !map_point(40 + screen, 41 + screen, 1, 0, b) ||
+        !map_point(40 + screen, 41 + screen, 0, 1, c)) return 0;
+    const float ax = b[0] - a[0], ay = b[1] - a[1], bx = c[0] - a[0], by = c[1] - a[1];
+    const float determinant = ax * by - ay * bx;
+    if (!isfinite(determinant) || fabsf(determinant) < 1e-6f) return 0;
+    out[0] = (by * (x - a[0]) - bx * (y - a[1])) / determinant;
+    out[1] = (ax * (y - a[1]) - ay * (x - a[0])) / determinant;
+    return isfinite(out[0]) && isfinite(out[1]);
+}
+
+/* The camp's hover test for its objects is a rectangle, not the distance test of 0x28b820: the shared +0x8e8 (0x37e310 ->
+ * 0x28b510) gets the object's rectangle from +0x8e0, on the point 0x28b790 makes (+0x3f0 plus the +0x2c00 offset, z folded
+ * into y), and 0x77a0 maps its two corners from the object's layer (+0x274) to the cursor's (0x56f5e0) and tests the
+ * cursor inside. Cookware (0x382f20) and plates (0x388cf0) keep (0, 0) at +0x3f0 and add a rectangle per subtype; a
+ * station's rectangle is its cookware's (0x3807d0). The point aimed at is the rectangle's centre, mapped the same way.
+ * Plate y: +150..+350, its top lowered by 30 (0x388de7) unless state 0xa4. */
+static const float kCookwareRect[4][4] = {{-351, -210, -142, -25}, {-140, -237, 11, 10}, {13, -237, 197, 10}, {198, -182, 388, 2}};
+static const float kPlateRectX[4][2] = {{-530, -227}, {-225, 6}, {7, 240}, {242, 519}};
+
+static int rect_of(int subtype, int state, float r[4]) {
+    if (subtype >= 8 && subtype < 12) {
+        memcpy(r, kCookwareRect[subtype - 8], sizeof(float) * 4);
+        return 1;
+    }
+    if (subtype >= 12 && subtype < 16) {
+        r[0] = kPlateRectX[subtype - 12][0], r[2] = kPlateRectX[subtype - 12][1];
+        r[1] = state == 0xa4 ? 150.0f : 120.0f, r[3] = 350.0f;
+        return 1;
+    }
+    return 0;
+}
+
+/* Food (0x38c850): its point plus an int rectangle from 0x37db40, the record (subtype - 16) * 0x3c of the camp's
+ * table (0x46af0: three tables, one per camp, counts from 0x46b10) at +0x28. The camp's index is
+ * [[[[food + 0x998] + 0x240] + 0x9b8] + 0x1e0] + 0x4418. */
+static const uint32_t kFoodRectTable[3] = {0xc1ef20, 0xc1f2b0, 0xc1f5c0};
+static const int kFoodRectCount[3] = {15, 13, 17};
+
+static int food_rect(uint64_t food, int subtype, float r[4]) {
+    if (!image_base || subtype < 16) return 0;
+    uint64_t p = u64_at(food + 0x998);
+    if (p) p = u64_at(p + 0x240);
+    if (p) p = u64_at(p + 0x9b8);
+    if (p) p = u64_at(p + 0x1e0);
+    if (!p) return 0;
+    const int camp = i32_at(p + 0x4418);
+    if (camp < 0 || camp > 2 || subtype - 16 >= kFoodRectCount[camp]) return 0;
+    const uint64_t record = (uint64_t)(uintptr_t)image_base + kFoodRectTable[camp] + (uint64_t)(subtype - 16) * 0x3c;
+    const int x1 = i32_at(record + 0x28), y1 = i32_at(record + 0x2c), x2 = i32_at(record + 0x30), y2 = i32_at(record + 0x34);
+    if (x2 < x1 || y2 < y1) return 0;
+    r[0] = (float)x1, r[1] = (float)y1, r[2] = (float)x2, r[3] = (float)y2;
+    return 1;
+}
+
 static void read_objects(uint64_t units, AiCookWorld *w) {
     const Layout *l = &kLayout;
     const uint64_t begin = u64_at(units + l->units_begin), end = u64_at(units + l->units_end);
@@ -517,6 +660,27 @@ static void read_objects(uint64_t units, AiCookWorld *w) {
         /* 0x28c120 adds the hit offset to the position, 0x4a480 folds z into y, 0x7990 measures the cursor against it. */
         obj->touch_x = obj->x + obj->hit_x;
         obj->touch_y = obj->y + obj->hit_y + obj->z + obj->hit_z;
+        /* 0x77a0 maps the rectangle's two corners into the cursor's layer and takes their min/max. */
+        float r[4];
+        const int has_rect = rect_of(subtype, obj->state, r) || food_rect(o, subtype, r);
+        if (has_rect) {
+            r[0] += obj->touch_x, r[2] += obj->touch_x, r[1] += obj->touch_y, r[3] += obj->touch_y;
+            obj->touch_x = (r[0] + r[2]) * 0.5f, obj->touch_y = (r[1] + r[3]) * 0.5f;
+        }
+        float projected[2], a[2], b[2];
+        const int destination = point_game ? 40 + i32_at(point_game + 0x74) * 0x2b : 0;
+        const int layer = (int16_t)u16_at(o + 0x274);
+        if (point_game && map_point(destination, layer, obj->touch_x, obj->touch_y, projected)) {
+            obj->touch_x = projected[0]; obj->touch_y = projected[1];
+        }
+        if (has_rect && point_game && map_point(destination, layer, r[0], r[1], a) && map_point(destination, layer, r[2], r[3], b)) {
+            obj->rect[0] = fminf(a[0], b[0]), obj->rect[2] = fmaxf(a[0], b[0]);
+            obj->rect[1] = fminf(a[1], b[1]), obj->rect[3] = fmaxf(a[1], b[1]);
+            obj->has_rect = 1;
+        } else if (has_rect && !point_game) {
+            memcpy(obj->rect, r, sizeof(r));
+            obj->has_rect = 1;
+        }
         obj->positioned = obj->touch_x != 0.0f || obj->touch_y != 0.0f;
         obj->linked = obj->target = obj->level = obj->placer = obj->bites = -1;
         obj->item = -1;
@@ -590,6 +754,8 @@ static int read_world(uint64_t manager, AiCookWorld *w, uint64_t *game_out, uint
     const uint64_t party = game ? u64_at(game + l->game_party) : 0;
     const uint64_t ui = game ? u64_at(game + l->game_ui) : 0;
     if (!party || !ui) return 0;
+    point_game = game;
+    point_map_count = 0;
     read_objects(units, w);
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
         const uint64_t record = party + l->seat_base + (uint64_t)seat * l->seat_size;
@@ -627,6 +793,7 @@ static int read_world(uint64_t manager, AiCookWorld *w, uint64_t *game_out, uint
     return 1;
 }
 
+#ifndef __ANDROID__
 static void print_layout(const AiCookWorld *w) {
     for (int i = 0; i < w->object_count; ++i) {
         const AiCookObject *o = &w->objects[i];
@@ -637,6 +804,8 @@ static void print_layout(const AiCookWorld *w) {
                o->touch_y, o->positioned ? "" : " (origin: aimed through verified hover points)", (unsigned)o->state, o->linked);
     }
 }
+
+#endif
 
 static void print_status(uint64_t manager, const AiCookWorld *w, int enabled, const char *gate) {
     const Layout *l = &kLayout;
@@ -673,6 +842,7 @@ static void begin_camp(uint64_t manager, const AiCookWorld *w) {
     pads_ready = 0;
     confirm_raw = -1;
     driven = 0;
+    memset(touch_anchor, 0, sizeof(touch_anchor));
     assist_reported = summary_printed = online_logged = 0;
     manager_frames = driving_frames = unreadable_frames = 0;
     memset(counters, 0, sizeof(counters));
@@ -682,16 +852,129 @@ static void begin_camp(uint64_t manager, const AiCookWorld *w) {
     camp.seed = (uint32_t)now_ms() * 2654435761u ^ (uint32_t)manager ^ session_count * 0x9e3779b9u;
     camp.session = ++session_count;
     camp.build = active_game;
+    const char *stick = getenv("DCP_AI_COOK_STICK"); /* 1: steer the cursors as the first version did */
+    ai_cooking_set_touch(!(stick && *stick == '1'));
     ai_cooking_begin(&camp, w);
     printf(LOG "camp initialization, setting %s; seats:", ai_cooking_enabled() ? "on" : "off");
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat)
         printf(" [%d %s %s cursor=%s record=0x%llx]", seat, kinds[w->seats[seat].kind], w->seats[seat].klass >= 0 ? "" : "?",
                w->seats[seat].has_cursor ? "yes" : "no", (unsigned long long)w->seats[seat].participant);
     putchar('\n');
+#ifndef __ANDROID__
     print_layout(w);
+#endif
+}
+
+/* The controller's point maps to the cursor's point per axis (camp = scale * controller + offset). Learned from the
+ * frames on which the game itself moved a cursor, so a placed cursor can leave its controller where the next stick push
+ * continues from it instead of jumping back. */
+static struct {
+    double n[2], sx[2], sxx[2], sy[2], sxy[2];
+    float last_cx[AI_COOK_SEATS], last_cy[AI_COOK_SEATS];
+    int placed[AI_COOK_SEATS];
+} mapping;
+
+static void learn_mapping(int seat, const SeatNative *n) {
+    if (!n->cursor || !n->controller) return;
+    const float cx = f32_at(n->controller + kLayout.controller_point), cy = f32_at(n->controller + kLayout.controller_point + 4);
+    const float px = f32_at(n->cursor + kLayout.cursor_x), py = f32_at(n->cursor + kLayout.cursor_y);
+    const int moved = cx != mapping.last_cx[seat] || cy != mapping.last_cy[seat];
+    mapping.last_cx[seat] = cx, mapping.last_cy[seat] = cy;
+    if (!moved || mapping.placed[seat] || !isfinite(cx) || !isfinite(cy) || fabsf(cx) > 1e5f || fabsf(cy) > 1e5f) return;
+    const double c[2] = {cx, cy}, p[2] = {px, py};
+    for (int axis = 0; axis < 2; ++axis) {
+        mapping.n[axis] += 1, mapping.sx[axis] += c[axis], mapping.sxx[axis] += c[axis] * c[axis];
+        mapping.sy[axis] += p[axis], mapping.sxy[axis] += c[axis] * p[axis];
+    }
+}
+
+/* The controller point that maps to `p` on `axis`, or 0 when the mapping is not known well enough yet. */
+static int mapped_controller(int axis, float p, float *out) {
+    const double n = mapping.n[axis], var = mapping.sxx[axis] * n - mapping.sx[axis] * mapping.sx[axis];
+    if (n < 8 || var <= 1e-6 * n * n) return 0;
+    const double scale = (mapping.sxy[axis] * n - mapping.sx[axis] * mapping.sy[axis]) / var;
+    const double offset = (mapping.sy[axis] - scale * mapping.sx[axis]) / n;
+    if (fabs(scale) < 1e-4) return 0;
+    *out = (float)((p - offset) / scale);
+    return 1;
+}
+
+/* Hover rejects a cursor before looking at its point unless +0x1bb is active (0x39a450,
+ * called at 0x2b8274). A placed, stationary cursor does not get the native movement message that
+ * normally activates it. Keep that flag only while we own this cursor, and restore it on release. */
+static struct { uint64_t cursor; uint8_t previous; } touch_active[AI_COOK_SEATS];
+
+static void release_cursor(int seat, uint64_t cursor) {
+    if (touch_active[seat].cursor == cursor && cursor)
+        *(uint8_t *)(uintptr_t)(cursor + kLayout.cursor_active) = touch_active[seat].previous;
+    touch_active[seat].cursor = 0;
+    touch_anchor[seat].valid = 0;
+}
+
+/* Touch placement: the cursor's point and its copy take the target; the controller stops and, with a known mapping,
+ * moves to the matching point. */
+static void activate_cursor(int seat, uint64_t cursor) {
+    uint8_t *active = (uint8_t *)(uintptr_t)(cursor + kLayout.cursor_active);
+    if (touch_active[seat].cursor != cursor) {
+        touch_active[seat].cursor = cursor;
+        touch_active[seat].previous = *active;
+    }
+    *active = 1;
+}
+
+static void place_cursor(int seat, const SeatNative *n, float x, float y) {
+    activate_cursor(seat, n->cursor);
+    touch_anchor[seat].cursor = n->cursor;
+    touch_anchor[seat].valid = 1;
+    touch_anchor[seat].x = x; touch_anchor[seat].y = y;
+    float *point = (float *)(uintptr_t)(n->cursor + kLayout.cursor_x);
+    float *copy = (float *)(uintptr_t)(n->cursor + kLayout.cursor_point_copy);
+    point[0] = copy[0] = x;
+    point[(kLayout.cursor_y - kLayout.cursor_x) / 4] = copy[1] = y;
+    float *velocity = (float *)(uintptr_t)(n->controller + kLayout.controller_velocity);
+    velocity[0] = velocity[1] = 0.0f;
+    float native_point[2], cx, cy;
+    const int native = native_controller_point(x, y, native_point);
+    if (native) { cx = native_point[0]; cy = native_point[1]; }
+    if (native || (mapped_controller(0, x, &cx) && mapped_controller(1, y, &cy))) {
+        float *controller = (float *)(uintptr_t)(n->controller + kLayout.controller_point);
+        controller[0] = cx, controller[1] = cy;
+        mapping.last_cx[seat] = cx, mapping.last_cy[seat] = cy;
+    }
+    mapping.placed[seat] = 1;
+}
+
+static void hold_cursor(int seat, const SeatNative *native) {
+    if (native->cursor && native->controller && touch_anchor[seat].valid &&
+        touch_anchor[seat].cursor == native->cursor)
+        place_cursor(seat, native, touch_anchor[seat].x, touch_anchor[seat].y);
+}
+
+
+
+static void manager_frame_body(GuestRegs *regs);
+static _Atomic uint64_t frame_ns, frame_calls;
+
+static uint64_t hook_now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+/* Time spent in the camp manager hook since the last call (for the Perf line), and the number of calls. */
+uint64_t ai_cooking_hook_ns_take(uint64_t *calls) {
+    if (calls) *calls = atomic_exchange(&frame_calls, 0);
+    return atomic_exchange(&frame_ns, 0);
 }
 
 static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
+    const uint64_t start = hook_now_ns();
+    manager_frame_body(regs);
+    atomic_fetch_add(&frame_ns, hook_now_ns() - start);
+    atomic_fetch_add(&frame_calls, 1);
+}
+
+static void manager_frame_body(GuestRegs *regs) {
     const uint64_t manager = regs->rdi;
     SeatNative native[AI_COOK_SEATS];
     uint64_t game = 0, records[AI_COOK_SEATS];
@@ -707,6 +990,7 @@ static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
     if (manager != camp_manager || camp_world.frames_left > last_frames_left + 120) begin_camp(manager, &camp_world);
     last_frames_left = camp_world.frames_left;
     camp_world.frame = ++manager_frames;
+    publish_world(&camp_world);
     int remote = 0;
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) remote |= camp_world.seats[seat].kind == AI_COOK_SEAT_REMOTE;
     if (remote && !online_logged++) puts(LOG "a remote player is seated; AI Cooking stays off in online camps");
@@ -723,6 +1007,17 @@ static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) controllers[seat] = native[seat].controller;
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
         inputs[seat] = (mask >> seat & 1u) ? out[seat] : (AiCookInput){0};
+        learn_mapping(seat, &native[seat]);
+        mapping.placed[seat] = 0;
+        if (inputs[seat].touch && native[seat].cursor && native[seat].controller) {
+            /* Touch placement: the cursor's point is what the camp's hover test reads (+0x3f0, +0x3f4). */
+            place_cursor(seat, &native[seat], inputs[seat].touch_x, inputs[seat].touch_y);
+            inputs[seat].stick_x = inputs[seat].stick_y = 0.0f;
+        }
+        else if (mask >> seat & 1u) hold_cursor(seat, &native[seat]);
+        /* Keep hover active while settling/pressing too: steer() emits no touch after arrival. */
+        if ((mask >> seat & 1u) && native[seat].cursor) activate_cursor(seat, native[seat].cursor);
+        else release_cursor(seat, native[seat].cursor);
         if (pads_ready) press_confirm(seat, inputs[seat].button);
         last_inputs[seat] = inputs[seat];
         counters[seat].frame_axis_reads = counters[seat].frame_pad_lookups = 0;
@@ -731,7 +1026,15 @@ static void GUEST_HOOK_ABI manager_frame_hook(GuestRegs *regs) {
     driving_frames += mask != 0;
     last_frame_ms = now_ms();
     const char *gate = remote ? "remote player seated" : camp_world.gate ? camp_world.gate : !enabled ? "setting off" : NULL;
+#ifndef __ANDROID__
     if (manager_frames % STATUS_FRAMES == 1) print_status(manager, &camp_world, enabled, gate);
+#else
+    static int was_recording;
+    const int recording = ai_cooking_recording();
+    if (recording && (!was_recording || manager_frames % STATUS_FRAMES == 1))
+        print_status(manager, &camp_world, enabled, gate);
+    was_recording = recording;
+#endif
     if (ai_cooking_served_any() && !assist_reported) {
         assist_reported = 1;
         if (assist_observer) assist_observer();
@@ -849,10 +1152,23 @@ static void GUEST_HOOK_ABI confirm_pad_hook(GuestRegs *regs) {
     regs->skip = 1;
 }
 
+/* Keep the native press/release dispatch, but prevent physical touch-device
+ * navigation from replacing an automated target during a held button. Manual
+ * cursors, non-camp frames and stick-steering have no owned anchor and run normally. */
+static void GUEST_HOOK_ABI held_device_motion_hook(GuestRegs *regs) {
+    const int seat = any_seat_of_controller(regs->rdi);
+    if (seat < 0 || !driven_seat(seat)) return;
+    const uint64_t cursor = u64_at(regs->rdi + kLayout.manager_owner);
+    if (!touch_anchor[seat].valid || touch_anchor[seat].cursor != cursor) return;
+    const SeatNative native = {.cursor = cursor, .controller = regs->rdi};
+    hold_cursor(seat, &native);
+    regs->skip = 1;
+}
+
 static const GuestHookHandler kHandlers[AI_COOK_SITE_COUNT] = {
     manager_frame_hook, get_pad_hook,     pad_axis_hook,    cursor_gate_hook,  touch_gate_hook,
     human_touch_hook,   human_touch_hook, human_touch_hook, human_touch_hook, confirm_pad_hook,
-    station_click_hook, plate_click_hook};
+    station_click_hook, plate_click_hook, held_device_motion_hook};
 size_t ai_cooking_stub_bytes(const char *game) {
     return find_build(game) ? AI_COOK_SITE_COUNT * guest_hook_stub_size() : 0;
 }
@@ -888,6 +1204,11 @@ int ai_cooking_install(uint8_t *image, uint64_t size, uint64_t entry, const char
     installed = 1;
     image_base = image;
     image_bytes = size;
+    point_transform = NULL;
+    static const uint8_t transform_entry[] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x50,0xc5,0xfa,0x10,0x01};
+    if (!strcmp(game, "CUSA10209-1.00") && size >= 0x56f5e0 + sizeof(transform_entry) &&
+        !memcmp(image + 0x56f5e0, transform_entry, sizeof(transform_entry)))
+        point_transform = (PointTransform)(uintptr_t)(image + 0x56f5e0);
     AiCookFood table[64];
     int first = 0;
     const int items = ai_cooking_read_food_table(image, size, sites->food_table, table, 64, &first);
@@ -932,6 +1253,10 @@ int ai_cooking_read_food_table(const uint8_t *image, uint64_t size, uint64_t tab
 }
 
 int ai_cooking_select_build_for_tests(const char *game) {
+    point_transform = NULL;
+    point_game = 0;
+    point_map_count = 0;
+    memset(touch_anchor, 0, sizeof(touch_anchor));
     selected = find_build(game) != NULL;
     active_game = selected ? game : NULL;
     camp_manager = 0;
@@ -951,6 +1276,27 @@ int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world) {
     return selected && read_world(manager, world, &game, records, native);
 }
 
+void ai_cooking_observe_cursor_for_tests(int seat, uint64_t cursor, uint64_t controller, int place, float x, float y) {
+    const SeatNative n = {.cursor = cursor, .controller = controller};
+    learn_mapping(seat, &n);
+    mapping.placed[seat] = 0;
+    if (place == 2) hold_cursor(seat, &n);
+    else if (place) place_cursor(seat, &n, x, y);
+    else release_cursor(seat, cursor);
+}
+
 int ai_cooking_confirm_button_for_tests(void) {
     return pads_ready ? confirm_raw : -1;
+}
+
+void ai_cooking_confirm_input_for_tests(int seat, int press) {
+    if (!selected || !pads_ready || seat < 0 || seat >= AI_COOK_SEATS) return;
+    press_confirm(seat, press != 0);
+    last_inputs[seat].button = press != 0;
+}
+
+void ai_cooking_transform_for_tests(uint64_t function, uint64_t game) {
+    point_transform = (PointTransform)(uintptr_t)function;
+    point_game = game;
+    point_map_count = 0;
 }

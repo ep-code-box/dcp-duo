@@ -50,6 +50,7 @@ eboot.bin
 
 # Android build output and the OpenSSL sources it builds, kept local
 /android/app/.cxx/
+/build-android/
 /third_party/openssl-android/
 
 # Local AI agent instructions

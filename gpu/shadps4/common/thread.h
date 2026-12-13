@@ -42,6 +42,11 @@ public:
 
     void End();
 
+    // dcp: moves the next wake-up (keeps the vblank timer on the display's vsync).
+    void Adjust(std::chrono::nanoseconds delta) {
+        total_wait += delta;
+    }
+
     std::chrono::nanoseconds GetTotalWait() const {
         return total_wait;
     }

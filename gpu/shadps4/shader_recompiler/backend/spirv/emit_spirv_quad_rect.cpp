@@ -26,17 +26,13 @@ struct QuadRectListEmitter : public Sirit::Module {
         float_min_one = Constant(float_id, -1.0f);
         int_zero = Constant(int_id, 0);
 
-        const Id float_arr{TypeArray(float_id, Constant(uint_id, 1U))};
-        gl_per_vertex_type = TypeStruct(vec4_id, float_id, float_arr, float_arr);
+        // dcp: Position only. The vertex shader writes just gl_Position; declaring PointSize and
+        // Clip/CullDistance here too makes Adreno's driver link the user varyings to the wrong
+        // slots (rect/quad-list screen fades drew one triangle in a random colour).
+        gl_per_vertex_type = TypeStruct(vec4_id);
         Decorate(gl_per_vertex_type, spv::Decoration::Block);
         MemberDecorate(gl_per_vertex_type, 0U, spv::Decoration::BuiltIn,
                        static_cast<u32>(spv::BuiltIn::Position));
-        MemberDecorate(gl_per_vertex_type, 1U, spv::Decoration::BuiltIn,
-                       static_cast<u32>(spv::BuiltIn::PointSize));
-        MemberDecorate(gl_per_vertex_type, 2U, spv::Decoration::BuiltIn,
-                       static_cast<u32>(spv::BuiltIn::ClipDistance));
-        MemberDecorate(gl_per_vertex_type, 3U, spv::Decoration::BuiltIn,
-                       static_cast<u32>(spv::BuiltIn::CullDistance));
     }
 
     /// Emits tessellation control shader for interpolating the 4th vertex of rectange primitive

@@ -17,6 +17,9 @@
 #include "runtime_pad_rumble.h"
 #include "boss_battle.h"
 #include "ai_cooking.h"
+#ifdef __ANDROID__
+#include "runtime_cheats.h"
+#endif
 #include "imgui.h"
 
 namespace DcpOptionsUi {
@@ -553,8 +556,13 @@ Result Frame(const CheatRows& cheats) {
     const ImGuiIO& io = ImGui::GetIO();
     const ImGuiStyle& style = ImGui::GetStyle();
     const float scales = std::max(style.FontScaleMain * style.FontScaleDpi, 0.01f);
-    const float em = std::max(ImGui::GetFontSize(), io.DisplaySize.y * kFontShareOfHeight);
-    const DcpOptions::PageList pages = DcpOptions::VisiblePages(cheats.online_play());
+    const float menu_scale = float(DcpSettings::Get().menu_scale.load()) / 100.0f;
+    const float em = std::max(ImGui::GetFontSize(), io.DisplaySize.y * kFontShareOfHeight) * menu_scale;
+#ifdef __ANDROID__
+    const auto pages = DcpOptions::VisiblePages(cheats.online_play(), !runtime_cheats_online_locked());
+#else
+    const auto pages = DcpOptions::VisiblePages(cheats.online_play());
+#endif
     const int recovered = DcpOptions::RecoverPage(pages, state.page);
     if (pages.pages[size_t(recovered)] != state.page) {
         SelectPage(pages.pages[size_t(recovered)]);

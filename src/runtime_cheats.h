@@ -27,6 +27,9 @@ void runtime_cheats_start(unsigned saved_mask, int experience_multiplier, int mo
  * refills and actions. Set before runtime_cheats_start; turning it on also clears what is already set. */
 void runtime_cheats_set_online(int online);
 int runtime_cheats_online_locked(void);
+/* While in an online room every cheat reads Off (the saved and session values stay and come back on leaving). Android
+ * starts with runtime_cheats_set_online(0) under Online Play and locks only in a room. Any thread. */
+void runtime_cheats_set_online_room(int in_room);
 
 /* The Experience Multiplier this session (1 = Off, 2, 5 or 10): the saved value, or the menu's change of it. */
 int runtime_cheat_experience_multiplier(void);

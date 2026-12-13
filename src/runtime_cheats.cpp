@@ -23,6 +23,7 @@ std::atomic<int> g_saved_damage_multiplier{dcp::cheats::kDamageMultiplierOff};
 std::atomic<int> g_saved_movement{dcp::cheats::kMovementSpeedOff};
 std::atomic<int> g_available{0};
 std::atomic<bool> g_online{false};
+std::atomic<bool> g_room{false}; // in an online room with other players (Android locks cheats only then)
 int (*g_slot_human)(int slot) = nullptr;
 void (*g_player_observer)(uint64_t unit) = nullptr;
 std::atomic<void (*)(void)> g_use_sink{nullptr};
@@ -41,7 +42,7 @@ bool SavedValue(Cheat cheat) {
 }
 
 bool OnlineSessionActive() {
-    return g_online.load(std::memory_order_relaxed);
+    return g_online.load(std::memory_order_relaxed) || g_room.load(std::memory_order_relaxed);
 }
 
 void ClearSession() {
@@ -61,6 +62,10 @@ extern "C" void runtime_cheats_set_online(int online) {
     if (online) {
         runtime_cheats_start(0, dcp::cheats::kExperienceMultiplierOff, dcp::cheats::kMovementSpeedOff);
     }
+}
+
+extern "C" void runtime_cheats_set_online_room(int in_room) {
+    g_room.store(in_room != 0, std::memory_order_relaxed);
 }
 
 extern "C" int runtime_cheats_online_locked(void) {

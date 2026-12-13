@@ -13,11 +13,17 @@ typedef dcp_jmp_buf sigjmp_buf;
 #endif
 /* Recovery point for speculative guest memory reads on this thread (probe.c fault handler). */
 extern __thread sigjmp_buf *runtime_fault_recover;
+#if defined(__aarch64__) /* Android: guest code runs in Box64, host functions use the native ABI (android/) */
+#define ABI
+#else
 #define ABI __attribute__((sysv_abi))
+#endif
 typedef void (ABI *GuestCallback)(void);
 void runtime_start(uint64_t capabilities);
 uintptr_t runtime_resolve(const char *name, int is_data);
 void runtime_report(void);
+/* sched_yield for guest yields; a long run of them sleeps briefly (runtime_thread.c). */
+void runtime_yield(void);
 void runtime_finalize(void *dso);
 uintptr_t runtime_mutex_resolve(const char *name);
 void runtime_mutex_report(void);

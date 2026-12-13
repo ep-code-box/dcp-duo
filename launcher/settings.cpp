@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "localization/ui_text.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -447,6 +448,12 @@ bool SetsLauncherLanguage(std::string_view game_language_key) {
 } // namespace
 
 std::string_view LauncherLanguageKey(const trg::SettingsStore& settings, std::string_view game_language_key) {
+#ifdef __ANDROID__
+    // dcp: no launcher on Android; the in-game Options menu follows a Korean game text.
+    if (game_language_key == localization::kKoreanUiKey) {
+        return localization::kKoreanUiKey;
+    }
+#endif
     if (SetsLauncherLanguage(game_language_key)) {
         return game_language_key;
     }

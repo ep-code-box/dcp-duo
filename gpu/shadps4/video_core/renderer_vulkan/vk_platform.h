@@ -23,6 +23,10 @@ constexpr u32 TargetVulkanApiVersion = VK_API_VERSION_1_3;
 constexpr u32 MinimumVulkanApiVersion = VK_API_VERSION_1_1;
 
 vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& emu_window);
+#ifdef __ANDROID__
+/// A surface for `native_window` (an ANativeWindow); a null handle when it cannot be made.
+vk::SurfaceKHR CreateAndroidSurface(vk::Instance instance, void* native_window);
+#endif
 
 /// dcp: `api_version` is the version the instance requests (0: the loader's own).
 vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool enable_validation,

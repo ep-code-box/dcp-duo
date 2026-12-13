@@ -19,6 +19,9 @@ namespace localization {
 // The language the launcher's own text is shown in, set from text_language at start and as the choice changes.
 void SetActiveLanguage(std::string_view key);
 bool PortugueseBrazilSelected();
+// dcp: the in-game Options and Cheats menus in Korean; chosen by text_language = korean.
+inline constexpr std::string_view kKoreanUiKey = "korean";
+bool KoreanSelected();
 
 struct UiTextRow {
     std::string english;
@@ -34,6 +37,7 @@ struct UiTextTable {
 UiTextTable ParseUiTextTable(std::string_view tsv);
 
 const UiTextTable& PortugueseBrazilUiText();
+const UiTextTable& KoreanUiText();
 
 } // namespace localization
 } // namespace dcp

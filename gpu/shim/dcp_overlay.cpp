@@ -2,6 +2,7 @@
 #include "dcp_overlay.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <atomic>
 #include <bitset>
 #include <cfloat>
@@ -21,6 +22,9 @@
 #include "dcp_menu_input.h"
 #include "dcp_options_menu.h"
 #include "localization/ui_text.h"
+#ifdef DCP_IMGUI_FREETYPE
+#include "imgui_freetype.h"
+#endif
 #include "dcp_options_ui.h"
 #include "dcp_settings.h"
 #include "dcp_overlay_box.h"
@@ -64,6 +68,10 @@ asm(".section .rodata\n"
 extern "C" const unsigned char dcp_font_ttf[];
 extern "C" const unsigned char dcp_font_ttf_end[];
 
+#ifdef __ANDROID__
+extern "C" void dcp_adpf_frame(void);
+#endif
+
 namespace DcpOverlay {
 
 namespace {
@@ -77,6 +85,9 @@ constexpr SDL_Keymod kBossBattleQuitModifiers = SDL_KMOD_ALT | SDL_KMOD_CTRL | S
 // menu received is released. Only one of them is ever open.
 std::atomic<bool> cheat_open{false};
 std::atomic<bool> options_open{false};
+#ifdef __ANDROID__
+std::atomic<DashMenu> dash_menu{DashMenu::None};
+#endif
 dcp::menu::CloseGate menu_close;
 std::bitset<ImGuiKey_NamedKey_COUNT> menu_pressed;
 bool cheat_focused = false;
@@ -776,6 +787,10 @@ void PollBossBattleNotice() {
 
 } // namespace
 
+std::mutex& ImGuiMutex() {
+    return imgui_mutex;
+}
+
 // imgui_mutex held.
 void CreateImGuiContext() {
     IMGUI_CHECKVERSION();
@@ -794,10 +809,30 @@ void CreateImGuiContext() {
     style.GrabRounding = 4.0f;
     style.Colors[ImGuiCol_WindowBg].w = 0.92f;
 
+#ifdef DCP_IMGUI_FREETYPE
+    io.Fonts->SetFontLoader(ImGuiFreeType::GetFontLoader());
+#endif
     ImFontConfig font_config;
     font_config.FontDataOwnedByAtlas = false;
     io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(dcp_font_ttf),
                                    int(dcp_font_ttf_end - dcp_font_ttf), 18.0f, &font_config);
+#ifdef __ANDROID__
+    // dcp: Hangul for the Korean menus, from the system's Noto Sans CJK (a collection: JP, KR, SC, TC, HK; 1 is KR).
+    if (dcp::localization::KoreanSelected()) {
+        ImFontConfig korean_config;
+        korean_config.MergeMode = true;
+        korean_config.FontNo = 1;
+        const char* korean_path = "/system/fonts/NotoSansCJK-Regular.ttc";
+        FILE* probe = std::fopen(korean_path, "rb");
+        std::printf("Overlay: Korean font %s: fopen %s (errno %d)\n", korean_path, probe ? "ok" : "failed", errno);
+        if (probe) {
+            std::fclose(probe);
+        }
+        if (!io.Fonts->AddFontFromFileTTF(korean_path, 18.0f, &korean_config)) {
+            std::printf("Overlay: no system Korean font, menus show boxes for Hangul\n");
+        }
+    }
+#endif
 }
 
 void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) {
@@ -1130,7 +1165,43 @@ void ShowNotice(const std::string& text) {
     SetNotice(text);
 }
 
+#ifdef __ANDROID__
+void RequestDashMenu(DashMenu action) {
+    dash_menu.store(action);
+}
+
+DashMenu CurrentDashMenu() {
+    return options_open ? DashMenu::Options : cheat_open ? DashMenu::Cheats : DashMenu::None;
+}
+
+// Consume dashboard requests only on the present thread in the main ImGui context.
+static void ApplyDashMenu(ImGuiIO& io) {
+    const auto action = dash_menu.exchange(DashMenu::None);
+    if (action == DashMenu::None) return;
+    if (action == DashMenu::Cheats) return PressCheatMenuKey(false);
+    if (action == DashMenu::Options) return PressOptionsMenuKey(false);
+    if (!MenuOpen() || menu_close.requested()) return;
+    if (action == DashMenu::Close) return menu_close.Request();
+    ImGuiKey key;
+    switch (action) {
+    case DashMenu::Up: key = ImGuiKey_UpArrow; break;
+    case DashMenu::Down: key = ImGuiKey_DownArrow; break;
+    case DashMenu::Left: key = ImGuiKey_LeftArrow; break;
+    case DashMenu::Right: key = ImGuiKey_RightArrow; break;
+    case DashMenu::Confirm: key = ImGuiKey_Enter; break;
+    case DashMenu::Previous: key = ImGuiKey_Q; break;
+    case DashMenu::Next: key = ImGuiKey_E; break;
+    default: return;
+    }
+    io.AddKeyEvent(key, true);
+    io.AddKeyEvent(key, false);
+}
+#endif
+
 bool Visible() {
+#ifdef __ANDROID__
+    if (initialized && dash_menu.load() != DashMenu::None) return true;
+#endif
     const auto& s = DcpSettings::Get();
     return initialized && (loading || background_total || cheat_open || options_open || text_entry_active || choice_active ||
                            choice_retiring || s.show_fps || PingShown() || NoticeShown() || DcpCommsWheel::Visible() ||
@@ -1176,13 +1247,42 @@ u64 PresentedFrames() {
 }
 
 // The FPS readouts count frames the game rendered, never a repeat of the last one.
+extern "C" uint64_t character_highlight_hook_ns_take(uint64_t* calls);
+extern "C" uint64_t dungeon_assist_hook_ns_take(uint64_t* calls);
+extern "C" uint64_t ai_cooking_hook_ns_take(uint64_t* calls);
+
 void LogPresent() {
     presented_frames.fetch_add(1, std::memory_order_relaxed);
+#ifdef __ANDROID__
+    dcp_adpf_frame();
+#endif
     const auto now = std::chrono::steady_clock::now();
     const float ms = std::chrono::duration<float, std::milli>(now - last_game_frame).count();
     last_game_frame = now;
     if (ms > 0.0f && ms < 1000.0f) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
+    }
+    // Every 5 s, the same line as the earlier Android build, to compare frame pacing between builds.
+    static auto perf_start = now;
+    static u32 perf_frames = 0;
+    static float perf_worst = 0.0f;
+    ++perf_frames;
+    perf_worst = std::max(perf_worst, ms < 100000.0f ? ms : 0.0f);
+    const float elapsed = std::chrono::duration<float>(now - perf_start).count();
+    if (elapsed >= 5.0f) {
+        std::printf("Perf: %.1f fps (%u frames in %.1f s), worst frame %.1f ms\n", perf_frames / elapsed, perf_frames,
+                    elapsed, perf_worst);
+        // Time the game thread spent in this project's per-frame hooks, per rendered frame.
+        uint64_t hl_calls = 0, da_calls = 0, ck_calls = 0;
+        const uint64_t hl = character_highlight_hook_ns_take(&hl_calls), da = dungeon_assist_hook_ns_take(&da_calls),
+                       ck = ai_cooking_hook_ns_take(&ck_calls);
+        const double per = perf_frames ? 1e6 * perf_frames : 1e6;
+        std::printf("Hook time per frame: unit observer %.3f ms (%llu calls, dungeon assist %.3f ms in %llu), camp cooking %.3f ms (%llu calls)\n",
+                    hl / per, (unsigned long long)hl_calls, da / per, (unsigned long long)da_calls, ck / per,
+                    (unsigned long long)ck_calls);
+        perf_start = now;
+        perf_frames = 0;
+        perf_worst = 0.0f;
     }
 }
 
@@ -1224,6 +1324,9 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     DcpCommsWheel::PrepareTextures();
     DcpTrophyOverlay::PrepareTextures();
     new_frame();
+#ifdef __ANDROID__
+    ApplyDashMenu(io);
+#endif
     ImGui::NewFrame();
     if (loading) {
         LoadingScreen();

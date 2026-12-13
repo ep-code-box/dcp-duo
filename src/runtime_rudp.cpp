@@ -16,7 +16,11 @@
 #include "net/upnp.h"
 #include "runtime_online.h"
 
+#if defined(__aarch64__) /* Android: guest code runs in Box64, host functions use the native ABI (android/) */
+#define DCP_SYSV
+#else
 #define DCP_SYSV __attribute__((sysv_abi))
+#endif
 
 namespace dcp::online {
 namespace {

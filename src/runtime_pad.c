@@ -4,6 +4,7 @@
  * Keyboard layout: dcp_keys.c holds the defaults; the launcher's bindings in dcp.ini and then DCP_KEY_MAP
  * (see apply_button_map) change them. */
 #define _GNU_SOURCE
+#include "dungeon_assist.h"
 #include "runtime.h"
 #include "runtime_pad_rumble.h"
 #include "comms_session.h"
@@ -440,6 +441,16 @@ static void sample_host(int slot, PadData *d) {
     if (slot==0) {
         merge_mouse(d,&mouse);
         merge_touchscreen(d,&screen);
+        /* Dungeon Auto Open: a resting finger, then the touchpad click, while the pointer sits on the object. */
+        /* The player's own pointer work (L1/R1, the touch surface, the right stick) comes first: Auto Open steps back. */
+        if ((d->buttons&(BTN_L1|BTN_R1|BTN_TOUCHPAD)) || d->touch_count || abs(d->right_x-128)>48 || abs(d->right_y-128)>48)
+            dungeon_assist_note_user_input();
+        const int assist=dungeon_assist_pad_phase();
+        if (assist && !d->touch_count && !(d->buttons&BTN_TOUCHPAD)) {
+            d->touches[0]=(PadTouch){.x=960,.y=471,.id=6};
+            d->touch_count=1;
+            if (assist==2) d->buttons|=BTN_TOUCHPAD;
+        }
     }
     /* The keyboard works with or without a gamepad: its buttons add to the pad's, and a stick
      * follows the keys only while one of them is held. */

@@ -1,6 +1,10 @@
 #include "lzcnt_compat.h"
 
+#if defined(__x86_64__)
 #include <cpuid.h>
+#else
+#define bit_LZCNT (1u << 5)
+#endif
 #include <string.h>
 
 enum { STUB_STRIDE = 96, JMP_REL32 = 5, REL32_REACH = 0x7ff00000 };

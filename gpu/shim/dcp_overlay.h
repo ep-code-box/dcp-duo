@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <mutex>
 #include <string>
 #include <vector>
 #include "common/types.h"
@@ -18,6 +19,12 @@ class Instance;
 
 namespace DcpOverlay {
 
+#ifdef __ANDROID__
+enum class DashMenu { None, Options, Cheats, Close, Up, Down, Left, Right, Confirm, Previous, Next };
+void RequestDashMenu(DashMenu action);
+DashMenu CurrentDashMenu();
+#endif
+
 /// Present thread, once: the ImGui context and its Vulkan backend.
 void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count);
 /// The same with OpenGL: on the thread that owns the context.
@@ -25,6 +32,9 @@ void InitOpenGL();
 
 /// Window thread, for every SDL event: true when the overlay consumed it.
 bool HandleEvent(const SDL_Event& event);
+
+/// The overlay's ImGui lock: another ImGui context (the Android bottom-screen dashboard) takes it around its frame.
+std::mutex& ImGuiMutex();
 
 /// Start-up loading screen (pipeline cache warm-up): `total` 0 shows no count.
 void SetLoading(bool active, u32 done, u32 total);

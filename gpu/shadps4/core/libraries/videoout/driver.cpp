@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cmath>
 #include <vector>
+#include <string>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -35,6 +36,59 @@
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/videoout/driver.h"
 #include "core/libraries/videoout/videoout_error.h"
+#ifdef __ANDROID__
+extern "C" int dcp_vsync_get(int64_t* last_ns, int64_t* period_ns);
+extern "C" void dcp_vsync_set_tick(int64_t ns);
+namespace {
+// dcp: the vblank timer wakes on the display's vsync grid (every second refresh of a 120 Hz panel) instead of
+// free-running, so each 60 fps frame stays on screen for the same time. DCP_VSYNC_PHASE_US shifts the wake-up
+// from the vsync; DCP_VSYNC_LOCK=0 turns it off.
+void AlignToDisplayVsync(Common::AccurateTimer& timer, std::chrono::nanoseconds vblank_period) {
+    static const bool on = [] {
+        const char* e = std::getenv("DCP_VSYNC_LOCK");
+        return !e || std::atoi(e) != 0;
+    }();
+    static int64_t phase = [] {
+        const char* e = std::getenv("DCP_VSYNC_PHASE_US");
+        // 2 ms after the vsync keeps the present clear of the compositor's latch (measured on the Duo, Turnip).
+        return e ? int64_t(std::atoll(e)) * 1000 : int64_t(2000000);
+    }();
+    // files/phase.txt (microseconds) overrides it while the game runs, read once a second (tuning).
+    static u32 phase_check = 0;
+    if (++phase_check % 60 == 0) {
+        if (const char* dir = std::getenv("DCP_FILES")) {
+            if (FILE* f = std::fopen((std::string(dir) + "/phase.txt").c_str(), "r")) {
+                long long us;
+                if (std::fscanf(f, "%lld", &us) == 1 && us * 1000 != phase) {
+                    phase = us * 1000;
+                    std::printf("Vsync: phase %lld us\n", us);
+                }
+                std::fclose(f);
+            }
+        }
+    }
+    int64_t last, period;
+    dcp_vsync_set_tick(0);
+    if (!on || timer.GetTotalWait().count() <= 0 || !dcp_vsync_get(&last, &period)) {
+        return;
+    }
+    const int64_t per_tick = std::llround(double(vblank_period.count()) / double(period));
+    if (per_tick < 1) {
+        return;
+    }
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+    const int64_t wake = now + timer.GetTotalWait().count();
+    const int64_t base = last + phase;
+    // Snap to the nearest refresh, not to every second one: the Choreographer's latest vsync may be either of a
+    // pair, and the 16.67 ms timer already keeps the same one of each pair from tick to tick.
+    const int64_t target = base + int64_t(std::llround(double(wake - base) / double(period))) * period;
+    timer.Adjust(std::chrono::nanoseconds(target - wake));
+    dcp_vsync_set_tick(target - phase);
+}
+} // namespace
+#endif
 #include "imgui/renderer/imgui_core.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
@@ -886,6 +940,9 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     };
 
     while (!token.stop_requested()) {
+#ifdef __ANDROID__
+        AlignToDisplayVsync(timer, vblank_period);
+#endif
         timer.Start();
         DcpStartupWatch::Mark(DcpStartupWatch::Vblank);
         const auto tick_start = std::chrono::steady_clock::now();

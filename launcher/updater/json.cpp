@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "updater/json.h"
 
 #include <charconv>
@@ -379,8 +380,16 @@ class Parser {
       }
     }
     double parsed = 0.0;
+#if defined(__ANDROID__)
+    // Android's libc++ has no floating-point from_chars: strtod on a copy (JSON numbers have no locale-specific forms).
+    const std::string copy(token);
+    char* end = nullptr;
+    parsed = std::strtod(copy.c_str(), &end);
+    if (end != copy.c_str() + copy.size() || !std::isfinite(parsed)) {
+#else
     const auto result = std::from_chars(token.data(), token.data() + token.size(), parsed, std::chars_format::general);
     if (result.ec != std::errc() || result.ptr != token.data() + token.size() || !std::isfinite(parsed)) {
+#endif
       return Fail("invalid JSON number");
     }
     value.number_ = parsed;

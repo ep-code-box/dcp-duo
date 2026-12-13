@@ -19,6 +19,7 @@
 #endif
 #include "common/debug.h"
 #include "common/types.h"
+#include "common/spin_lock.h"
 #include "video_core/buffer_cache/region_definitions.h"
 #include "video_core/page_manager.h"
 

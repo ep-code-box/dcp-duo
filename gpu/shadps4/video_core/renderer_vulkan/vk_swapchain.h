@@ -35,7 +35,7 @@ public:
     void RequestRecreation();
 
     /// The surface can hold a swapchain (a minimized window on Windows has a 0x0 surface).
-    bool SurfaceHasArea() const;
+    bool SurfaceHasArea();
 
     /// Acquires the next image in the swapchain.
     bool AcquireNextImage();
@@ -149,6 +149,7 @@ private:
     const Frontend::WindowSDL& window;
     vk::SwapchainKHR swapchain{};
     vk::SurfaceKHR surface{};
+    void* surface_window{}; ///< Android: the ANativeWindow `surface` was made from
     const bool gamescope; ///< Gamescope session: low-latency image count
     vk::SurfaceFormatKHR surface_format;
     vk::Format view_format;
@@ -170,6 +171,7 @@ private:
     bool logged_modes = false;
     std::string logged_images;
     u32 image_index = 0;
+    u32 present_id = 0; // dcp: VK_GOOGLE_display_timing
     u32 frame_index = 0;
     u32 generation = 0; ///< swapchains created so far, for diagnostics
     DcpPresent::SwapchainHealth health;

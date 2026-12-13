@@ -33,6 +33,7 @@ using namespace dcp;
 
 std::vector<uint8_t> g_remote_combat;
 uint16_t g_remote_combat_from = 0;
+extern "C" void runtime_cheats_set_online_room(int) {}
 extern "C" void combat_remote_internal_update(uint16_t from, const uint8_t* data, size_t size) {
     g_remote_combat.assign(data, data + size);
     g_remote_combat_from = from;

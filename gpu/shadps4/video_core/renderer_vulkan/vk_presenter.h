@@ -13,6 +13,9 @@
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
 #include "video_core/renderer_vulkan/host_passes/smaa_pass.h"
+#ifdef __ANDROID__
+#include "dcp_adaptive_smaa.h"
+#endif
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -155,6 +158,9 @@ private:
     Instance instance;
     HostPasses::FsrPass fsr_pass;
     HostPasses::SmaaPass smaa_pass;
+#ifdef __ANDROID__
+    DcpAdaptiveSmaa adaptive_smaa;
+#endif
     HostPasses::FsrPass::Settings fsr_settings{};
     HostPasses::PostProcessingPass::Settings pp_settings{};
     HostPasses::PostProcessingPass pp_pass;

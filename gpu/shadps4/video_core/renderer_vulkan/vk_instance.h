@@ -133,6 +133,11 @@ public:
     }
 
     /// Returns true if VK_KHR_maintenance8 is supported
+    /// dcp: VK_GOOGLE_display_timing (desired present times, Android).
+    bool IsDisplayTimingSupported() const {
+        return display_timing;
+    }
+
     bool IsMaintenance8Supported() const {
         return maintenance_8;
     }
@@ -600,6 +605,7 @@ private:
     bool pipeline_binaries{};
     vk::PipelineBinaryKeyKHR pipeline_binary_global_key{};
     bool maintenance_8{};
+    bool display_timing{};
     bool attachment_feedback_loop{};
     bool attachment_feedback_loop_layout_only{};
     bool image_2d_view_of_3d{};

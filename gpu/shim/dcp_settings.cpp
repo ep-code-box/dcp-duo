@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "dcp_settings.h"
+#include "localization/ui_text.h"
 #include "advanced_camera_settings.h"
 #include "dcp_frame_pacing.h"
 #include "dcp_graphics.h"
@@ -64,6 +65,13 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.show_ping = ParseBool(value, v.show_ping);
     } else if (key == "overlay_scale") {
         v.overlay_scale = std::clamp(ParseInt(value, 100), 50, 300);
+    } else if (key == "text_language") {
+        // dcp: the game text is Korean, so the in-game menus are too. Other languages keep what the launcher chose.
+        if (value == dcp::localization::kKoreanUiKey) {
+            dcp::localization::SetActiveLanguage(value);
+        }
+    } else if (key == "menu_scale") {
+        v.menu_scale = std::clamp(ParseInt(value, 100), 50, 200);
     } else if (key == "overlay_corner") {
         const int corner = ParseInt(value, 1);
         v.overlay_corner = corner >= 0 && corner <= 3 ? corner : 1;

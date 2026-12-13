@@ -40,6 +40,9 @@ static_assert(vk::PresentModeKHR(DcpPresent::Mode::Immediate) == vk::PresentMode
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
     : instance{instance_}, window{window_}, surface{CreateSurface(instance.GetInstance(), window)},
       gamescope{DcpPresent::GamescopeSession()} {
+#ifdef __ANDROID__
+    surface_window = window.CurrentNativeWindow();
+#endif
     FindPresentFormat();
     FindPresentMode();
 
@@ -55,8 +58,32 @@ Swapchain::~Swapchain() {
     instance.GetInstance().destroySurfaceKHR(surface);
 }
 
-bool Swapchain::SurfaceHasArea() const {
+bool Swapchain::SurfaceHasArea() {
+#ifdef __ANDROID__
+    // Android destroys the activity's window when the app goes to the background and makes a new one on return: the
+    // Vulkan surface of the old one is lost for good. No window: nothing to present to. A different window: a new surface.
+    void* native = window.CurrentNativeWindow();
+    if (!native) {
+        return false;
+    }
+    if (native != surface_window) {
+        const vk::SurfaceKHR fresh = CreateAndroidSurface(instance.GetInstance(), native);
+        if (!fresh) {
+            return false;
+        }
+        Destroy();
+        instance.GetInstance().destroySurfaceKHR(surface);
+        surface = fresh;
+        surface_window = native;
+        std::printf("Swapchain: new window surface after the app returned to the foreground\n");
+    }
+#endif
     const auto [result, capabilities] = instance.GetPhysicalDevice().getSurfaceCapabilitiesKHR(surface);
+#ifdef __ANDROID__
+    if (result == vk::Result::eErrorSurfaceLostKHR) {
+        return false;
+    }
+#endif
     if (result != vk::Result::eSuccess) {
         return true; // not a zero extent: the creation below reports the real error
     }
@@ -182,8 +209,50 @@ bool Swapchain::AcquireNextImage() {
     return step.usable;
 }
 
+#ifdef __ANDROID__
+extern "C" int64_t dcp_vsync_tick(void);
+extern "C" int dcp_vsync_get(int64_t* last_ns, int64_t* period_ns);
+#endif
+
 bool Swapchain::Present() {
+#ifdef __ANDROID__
+    // dcp: each frame is shown a fixed number of refreshes after the vsync its vblank tick was aligned to, so a frame
+    // whose GPU work ends early is not shown one refresh sooner than the next (8 ms / 25 ms judder on 120 Hz).
+    // DCP_PRESENT_SLOTS (refreshes after the tick, default 0 = as soon as possible).
+    // files/slots.txt (one number) overrides it while the game runs, read once a second (tuning).
+    static int64_t slots = [] {
+        const char* e = std::getenv("DCP_PRESENT_SLOTS");
+        // Off by default: with Turnip the frame is done well before the latch, and held frames only add latency.
+        return e ? int64_t(std::atoll(e)) : int64_t(0);
+    }();
+    static u32 slots_check = 0;
+    if (++slots_check % 60 == 0) {
+        if (const char* dir = std::getenv("DCP_FILES")) {
+            const std::string path = std::string(dir) + "/slots.txt";
+            if (FILE* f = std::fopen(path.c_str(), "r")) {
+                long long v;
+                if (std::fscanf(f, "%lld", &v) == 1 && v != slots) {
+                    slots = v;
+                    std::printf("Vsync: present slots %lld\n", v);
+                }
+                std::fclose(f);
+            }
+        }
+    }
+    vk::PresentTimeGOOGLE present_time{};
+    vk::PresentTimesInfoGOOGLE present_times{.swapchainCount = 1, .pTimes = &present_time};
+    int64_t last, period;
+    const int64_t tick = dcp_vsync_tick();
+    const bool timed = instance.IsDisplayTimingSupported() && slots > 0 && tick > 0 && dcp_vsync_get(&last, &period);
+    if (timed) {
+        present_time.presentID = ++present_id;
+        present_time.desiredPresentTime = u64(tick + slots * period - period / 2);
+    }
+#endif
     const vk::PresentInfoKHR present_info = {
+#ifdef __ANDROID__
+        .pNext = timed ? &present_times : nullptr,
+#endif
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &present_ready[image_index],
         .swapchainCount = 1,
@@ -418,6 +487,7 @@ void Swapchain::Destroy() {
 
     if (swapchain) {
         device.destroySwapchainKHR(swapchain);
+        swapchain = nullptr; // Create() destroys again: a stale handle would be destroyed twice
     }
 
     for (const auto& sem : image_acquired) {

@@ -1,4 +1,6 @@
 #include "character_highlight.h"
+#include "dungeon_objects.h"
+#include "dungeon_assist.h"
 
 #include <array>
 #include <atomic>
@@ -281,10 +283,29 @@ extern "C" void character_highlight_set_forward(void (*forward)(uint64_t unit)) 
     g_forward = forward;
 }
 
+static void ObserveLocalUnit(uint64_t unit);
+static std::atomic<uint64_t> g_observe_ns{0}, g_observe_calls{0};
+
+extern "C" uint64_t character_highlight_hook_ns_take(uint64_t* calls) {
+    if (calls) *calls = g_observe_calls.exchange(0);
+    return g_observe_ns.exchange(0);
+}
+
 extern "C" void character_highlight_observe_local_unit(uint64_t unit) {
+    const auto start = std::chrono::steady_clock::now();
+    ObserveLocalUnit(unit);
+    g_observe_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+    ++g_observe_calls;
+}
+
+static void ObserveLocalUnit(uint64_t unit) {
     if (!Plausible(unit)) return;
     const int slot = Read<int32_t>(unit + kUnitSlotOffset);
     if (slot < 0 || slot >= kPlayers) return;
+    if (slot == character_highlight_local_slot(0)) {
+        dungeon_objects_observe_unit(unit);
+        dungeon_assist_tick(unit, slot);
+    }
     const unsigned tick = g_ticks[slot]++;
     if (tick % kSelectionRefreshTicks == 0) RefreshSlot(unit, slot);
     if ((g_enabled_mask.load() & (1u << slot)) && g_table_ready.load() && tick % kSelectionRefreshTicks == 1) {

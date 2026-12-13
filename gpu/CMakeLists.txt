@@ -104,6 +104,13 @@ add_library(dcpgpu STATIC ${VIDEO_CORE} ${RECOMPILER} ${COMMON} ${SHIM_SOURCES}
     third_party/imgui/imgui_tables.cpp third_party/imgui/imgui_widgets.cpp
     third_party/imgui/backends/imgui_impl_vulkan.cpp
     third_party/imgui/backends/imgui_impl_opengl3.cpp)
+if (ANDROID)
+    # dcp: stb_truetype cannot read the system's CID-keyed Noto Sans CJK (Hangul for the Korean menus); FreeType can.
+    target_sources(dcpgpu PRIVATE third_party/imgui/misc/freetype/imgui_freetype.cpp)
+    target_compile_definitions(dcpgpu PRIVATE DCP_IMGUI_FREETYPE)
+    target_include_directories(dcpgpu PRIVATE third_party/imgui/misc/freetype)
+    target_link_libraries(dcpgpu PUBLIC Freetype::Freetype)
+endif ()
 add_dependencies(dcpgpu host_shaders)
 target_include_directories(dcpgpu PRIVATE shim shadps4 ../src ${SHADER_INCLUDE} third_party/gcn/include
     third_party/half/include third_party/imgui third_party/imgui/backends third_party/xbyak)

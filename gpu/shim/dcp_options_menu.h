@@ -49,11 +49,11 @@ struct PageList {
     size_t count = 0;
 };
 
-// The pages on offer: Online Play replaces the Cheats page, which is locked then, with the Online page.
-constexpr PageList VisiblePages(bool online_play) {
+// Android can show both pages outside a room. Other builds retain the session-wide lock.
+constexpr PageList VisiblePages(bool online_play, bool room_unlocked = false) {
     PageList list;
     for (const Page page : kPages) {
-        if (page == (online_play ? Page::Cheats : Page::Online)) {
+        if ((page == Page::Cheats && online_play && !room_unlocked) || (page == Page::Online && !online_play)) {
             continue;
         }
         list.pages[list.count++] = page;
@@ -184,6 +184,8 @@ inline constexpr Choice kTrophyPositions[] = {{"top_right", "Top Right"},       
                                               {"bottom_left", "Bottom Left"},   {"bottom_center", "Bottom Center"}};
 inline constexpr Choice kTrophyDurations[] = {{"3", "3 s"}, {"4", "4 s"}, {"5", "5 s"}, {"6", "6 s"},
                                               {"7", "7 s"}, {"8", "8 s"}, {"9", "9 s"}, {"10", "10 s"}};
+inline constexpr Choice kMenuSizes[] = {{"50", "50%"},   {"75", "75%"},   {"100", "100%"}, {"125", "125%"},
+                                        {"150", "150%"}, {"175", "175%"}, {"200", "200%"}};
 inline constexpr Choice kTrophySizes[] = {{"75", "75%"}, {"100", "100%"}, {"125", "125%"}, {"150", "150%"}};
 
 // The Trophies page's Test Trophy Notification row: one grade, or all four in a row ending with Platinum.
@@ -218,6 +220,7 @@ enum class Id {
     FrameRateInTitle,
     ResolutionInTitle,
     FrameCounter,
+    MenuSize,
     StorySkipOffer,
     TutorialSkipOffer,
     UnlockGallery,
@@ -308,6 +311,8 @@ inline constexpr Setting kSettings[] = {
     {Id::FrameCounter, Page::Gameplay, "show_fps", "Frame counter",
      "Shows the frame rate and frame time in a corner of the game. F2 also switches it for this session.",
      Apply::Live, kHiddenShown},
+    {Id::MenuSize, Page::Gameplay, "menu_scale", "Menu size",
+     "Size of this Options menu: its text and rows. Open it with F1 or L3 + R3.", Apply::Live, kMenuSizes},
     {Id::StorySkipOffer, Page::Gameplay, "story_skip_offer", "Story Skip Offer",
      "Offers the game's built-in story skip when creating a new character.", Apply::Restart, kOffOn},
     {Id::TutorialSkipOffer, Page::Gameplay, "tutorial_skip_offer", "Tutorial Skip Offer",
@@ -400,6 +405,7 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
     case Id::FrameRateInTitle: return flag(v.show_fps_title);
     case Id::ResolutionInTitle: return flag(v.show_resolution_title);
     case Id::FrameCounter: return flag(v.show_fps);
+    case Id::MenuSize: return std::to_string(v.menu_scale.load());
     case Id::StorySkipOffer: return flag(v.story_skip_offer);
     case Id::TutorialSkipOffer: return flag(v.tutorial_skip_offer);
     case Id::UnlockGallery: return flag(v.unlock_gallery);
@@ -437,6 +443,7 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     case Id::FrameRateInTitle: v.show_fps_title = on; break;
     case Id::ResolutionInTitle: v.show_resolution_title = on; break;
     case Id::FrameCounter: v.show_fps = on; break;
+    case Id::MenuSize: v.menu_scale = std::clamp(std::atoi(std::string(value).c_str()), 50, 200); break;
     case Id::ControllerRumble: v.controller_rumble = on; break;
     case Id::MouseControls: v.mouse_controls = on; break;
     case Id::MousePointerMode: v.mouse_pointer_mode = std::max(dcp_pointer_mode_from_name(std::string(value).c_str()), 0); break;

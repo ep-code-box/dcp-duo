@@ -3,6 +3,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
 #include <ctime>
 #include <string>
 #include <thread>
@@ -33,6 +34,10 @@
 
 #ifdef __FreeBSD__
 #define cpu_set_t cpuset_t
+#endif
+
+#ifdef __ANDROID__
+extern "C" void dcp_adpf_add_current_thread(const char* name);
 #endif
 
 namespace Common {
@@ -194,6 +199,12 @@ void SetCurrentThreadName(const char* name) {
 #elif defined(__NetBSD__)
     pthread_setname_np(pthread_self(), "%s", (void*)name);
 #elif defined(__linux__)
+#ifdef __ANDROID__
+    // dcp: the GPU threads every frame waits on join the ADPF frame-thread session.
+    for (const char* frame_thread : {"shadPS4:GpuCommandProcessor", "dcp:VkRecorder", "dcp:DrawRec", "dcp:present"}) {
+        if (!std::strcmp(name, frame_thread)) dcp_adpf_add_current_thread(name);
+    }
+#endif
     // Linux limits thread names to 15 characters and will outright reject any
     // attempt to set a longer name with ERANGE.
     std::string truncated(name, std::min(strlen(name), static_cast<std::size_t>(15)));

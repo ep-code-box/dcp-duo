@@ -76,6 +76,8 @@ typedef struct {
 
 const AiCookProfile *ai_cook_profile(int id);
 const char *ai_cook_op_name(AiCookOp op);
+/* The flow of a player's order (not part of the companions' assignment). */
+const AiCookProfile *ai_cook_order_profile(void);
 
 /* A value that makes a 32-bit PRNG state for stream `stream` of `seed`; never zero. */
 uint32_t ai_cook_stream(uint32_t seed, uint32_t stream);

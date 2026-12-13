@@ -7,6 +7,7 @@
  * the same 9-byte instruction with another displacement. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "android_guest.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +22,9 @@
 #else
 #include <sys/syscall.h>
 #include <sys/mman.h>
+#if !defined(__aarch64__)
 #include <asm/prctl.h>
+#endif
 #endif
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000)|(n)))
 #define ATTR_MAGIC UINT32_C(0x41545452)
@@ -126,6 +129,10 @@ static void set_gs(void *base) {
     if (!TlsSetValue(tls_slot,base)) { fprintf(stderr,"STOP: TlsSetValue failed (%lu)\n",GetLastError()); exit(21); }
 }
 #define tls_block_alloc(size) _aligned_malloc(size,64)
+#elif defined(DCP_BOX64)
+/* The guest TCB is the GS (and FS) base of this host thread's Box64 context. */
+static void set_gs(void *base) { dcp_android_set_guest_tls(base); }
+#define tls_block_alloc(size) aligned_alloc(64,size)
 #else
 static void set_gs(void *base) {
     if (syscall(SYS_arch_prctl,ARCH_SET_GS,(unsigned long)base)) { perror("STOP: arch_prctl(ARCH_SET_GS)"); exit(21); }
@@ -316,8 +323,15 @@ static void set_host_name(const char *name) {
 #endif
 static void *host_start(void *p) {
     GuestThread *t=p;
+#ifdef DCP_BOX64
+    /* Guest code runs on the guest stack in Box64; host code keeps the pthread's own stack. */
+    dcp_android_thread_context(t->stack,t->stack_size);
+#endif
     attach(t);
     set_host_name(t->name);
+#ifdef DCP_BOX64
+    if (!strcmp(t->name,"RenderDLThread")) dcp_adpf_add_current_thread(t->name);
+#endif
     if (!exit_setjmp(t)) t->result=t->entry(t->argument);
     runtime_thread_keys_cleanup();
     pthread_once(&finished_cond_once,finished_cond_init);
@@ -351,8 +365,14 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     reap_detached();
     stack_bytes=(stack_bytes+16383)&~(size_t)16383;
     t->stack=runtime_stack_acquire(stack_bytes);
+#ifdef DCP_BOX64
+    if (!t->stack) { fprintf(stderr,"STOP: no guest stack (%zu bytes)\n",stack_bytes); exit(21); }
+    t->stack_size=stack_bytes;
+    pthread_attr_setstacksize(&host,2*1024*1024);
+#else
     if (t->stack) { t->stack_size=stack_bytes; pthread_attr_setstack(&host,t->stack,stack_bytes); }
     else pthread_attr_setstacksize(&host,stack_bytes);
+#endif
 #endif
     publish(t);
     /* Publish the handle before the thread can run and inspect itself. */
@@ -421,7 +441,31 @@ static ABI __attribute__((noreturn)) void thread_exit(void *value) {
     /* No host unwinder: guest frames have no registered FDEs. */
     exit_longjmp(t);
 }
-static ABI int32_t thread_yield(void) { sched_yield(); return 0; }
+/* sceKernelYield / scePthreadYield. The game waits for the next frame by yielding in a loop that reads the clock;
+ * on Android (Box64) that kept the fastest core at 100 % doing nothing. A thread that keeps yielding (64 times,
+ * each within 50 us of the last) sleeps 100 us per call instead, which a frame wait never notices; a short spin on
+ * a lock still only yields. */
+void runtime_yield(void) {
+#ifdef DCP_BOX64
+    static __thread uint64_t last_ns;
+    static __thread unsigned streak;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    uint64_t ns = (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+    streak = ns - last_ns < 50000 ? streak + 1 : 0;
+    if (streak >= 64) {
+        struct timespec nap = {0, 100000};
+        nanosleep(&nap, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        ns = (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+        last_ns = ns - 1; /* the sleep itself does not end the streak */
+        return;
+    }
+    last_ns = ns;
+#endif
+    sched_yield();
+}
+static ABI int32_t thread_yield(void) { runtime_yield(); return 0; }
 static ABI int32_t thread_get_prio(GuestThread *t,int *prio) {
     if (!find_thread(t)) return ERR(3);
     if (!prio) return ERR(22);

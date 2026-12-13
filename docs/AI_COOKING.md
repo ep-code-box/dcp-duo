@@ -54,6 +54,19 @@ Food a companion served counts as assistance. After a camp where a companion ser
 Battle results of that session are marked as assisted and stay off the competitive boards. The feature only runs
 offline, so nothing from such a camp is part of Online Play or the Leaderboards.
 
+## Cursor placement
+
+Companions place their cursor on the point they want, the way a touch would, instead of steering it with the stick: the
+camp's hover test reads only the cursor's point, so the target is hovered the next frame. Serving takes about a quarter
+of the time it took with the stick. `DCP_AI_COOK_STICK=1` (environment, or `env.txt` on Android) brings the stick steering
+back.
+
+## Player order (Android bottom screen)
+
+On the Retroid Pocket Duo's bottom screen, tapping a dish in the cooking tab makes your own cursor cook that dish and put
+it on an empty plate (your own first), then hands the cursor back; a cancel button stops it. It runs whatever the
+companions' setting, never in an online camp. docs/ANDROID_DASHBOARD.md has the details.
+
 ## Limits
 
 - Online Play and camps with a remote player are not covered.
@@ -63,3 +76,94 @@ offline, so nothing from such a camp is part of Online Play or the Leaderboards.
 - The recipe tables the cooks read are listed in [COOKING_RECIPES.md](COOKING_RECIPES.md).
 - When something goes wrong at a camp, the log has `AI Cooking:` lines for each companion. Please attach it to a bug
   report.
+
+## Test recording (Android dashboard)
+
+The cooking tab has **테스트 기록 시작 / 테스트 기록 종료**. Capture is off at app startup and is not saved as a setting.
+Start it before reproducing one dish, then stop it. Records go to the current game log in `files/logs/`, between
+`TEST_RECORD_START` and `TEST_RECORD_STOP`; this captures events, not screen video.
+
+Each record names the seat, flow step, action, input edges, observed cursor/hover/held object and native handler result.
+Capture includes events without a normal text log, such as the press/release latch and station/plate handler entry.
+No extra polling or recording thread runs. The handheld's existing periodic state summary is enabled only during capture.
+A capture automatically stops after 2,000 events (`reason=limit`) to bound the file size; another press starts a new capture.
+Turning capture off flushes the log. The legacy `DCP_AI_COOK_LOG` diagnostic environment switch is independent.
+
+## Headless original-code input probe on Mac
+
+`bash tools/test-cooking-native.sh /external/path/to/CUSA10209-1.00/boot.bin`
+
+This focused target builds the cooking hook code with the host compiler, exports five virtual pads from its
+actual input writer (idle, press, held, release, idle after release), and runs the user's original x86 input readers
+`0x44340`, `0x44490`, `0x445b0` in an isolated Unicorn VM. No Mac game runtime, Android device, CPK assets or save
+changes are needed. The original game executable stays external to the repository. Python Unicorn must be installed;
+on macOS its JIT must run in an environment that permits JIT memory.
+
+The probe checks 24 original-code results, including the former wrong release-byte negative control and the native
+blocked/disabled action gates. The pressed reader ignores the disabled byte checked by held/released, so the test
+preserves that native distinction. The C-hook fixture export passes 94 checks. The existing full host suite still
+passes 59,217 checks. The report defaults to `/tmp/dcp-cooking-native-report.json` (second argument overrides it).
+
+This is a headless input-component test. It does not launch or render a camp and does not verify live picking,
+placing, stirring, seasoning or serving, the Android Box64 bridge, GPU, or touch-device delivery. A complete native
+camp replay requires additional captured state and runtime work; passing this probe is not real-game verification.
+
+## Held physical-device movement isolation
+
+The cursor controller's held-confirm update calls `0x3998d0` from `0x39a841` on HK 1.00.
+That function gets the physical pointer through global `0x45260`, independently of the virtual pad returned by
+our cursor-pad hook, then writes controller `+0xabc/+0xac0`. Reapplying the target at the manager frame cannot
+prevent that later write. This path was missing from the previous pad-reader and placement-only tests.
+
+A thirteenth, byte-located call hook now skips that physical mover only for a fresh, driven camp cursor with an
+owned touch anchor matching its current actor. The hook reapplies its anchor and leaves the native press/release
+and world-interaction dispatch running. Uncontrolled humans, released orders and cursors with no touch anchor
+keep the original device path. The call window, callee entry, full cursor-region digest, hook overlap and stub
+capacity are checked before installation. The additional site is not stored as an assumed fixed offset.
+
+`tools/cooking_motion_native_probe.py` executes the original held mover using actual hook-exported pads and
+controlled physical-device/config/render fixtures. It checks that an inactive physical device preserves the target,
+while an active physical device overwrites it regardless of virtual-pad held state. This is an unpatched-path
+regression demonstration, not Android verification; the C host tests separately exercise the production hook's
+ownership/skip logic, including 1P orders with companion cooking off and cancellation back to manual control.
+
+The complete host suite passes 59,394 checks, and locating/verifying/installing all 13 hooks on a host-memory copy
+of the user's original CUSA10209-1.00 boot passes 43 checks. No executable or save file is patched on disk.
+
+## Wrong-object pickup recovery regression
+
+Capture 080 showed intended food pickups returning seasoning instead. The new host
+`PlayerWrongPickupRecoveryTest` injects this result at the model's release boundary,
+with companion cooking off, for both cookware choices and one or three consecutive
+wrong pickups. Before the correction, three wrong pickups caused an escalating
+inaccessible-target penalty and the order ended as `stuck`, although the requested
+food remained available. A wrong carried unit now triggers geometry reevaluation
+without marking the intended ingredient inaccessible. Genuine unreachable-target
+failures retain their existing avoidance policy.
+
+All four recovery cases now put down each wrong item, pick the requested food once,
+use the selected cookware kind, serve, and return the cursor. These tests execute
+the production planner against a model; they do not replay native hover/movement
+or prove Android cooking. The original physical mover and production ownership
+hook are still tested separately. Live pickup-to-serving remains unverified.
+
+## Hover changed while confirm is held
+
+`PlayerHeldHoverFaultTest` injects an unrelated seasoning hover for 8 or 40 held
+frames, before picking and while placing food, for both cookware choices. Before
+the correction the 40-frame pickup cases released on the unrelated seasoning;
+the previous `HOLD_EXTRA` limit merely delayed the incorrect release.
+
+The held phase now keeps aiming at the verified press point. If the native hover
+does not recover within that allowance, it keeps confirm held while seeking an
+empty table point. Corner points are candidates, not presumed empty: the cursor
+must reach one and report stable empty native hover before releasing. The action
+then fails without penalizing the intended target and the normal recovery flow
+continues. A changed hover is no longer permission to release on another object.
+The camp/order lifetime guards still apply if no empty point can be confirmed.
+
+All eight injected hover cases serve in the model without picking the wrong
+seasoning or issuing a logged release with mismatched expected hover. Full host
+suite: 59,816 checks, zero failures. This is a newly reproduced unsafe path, not
+proof of the cause of the latest device report: the device is offline and its
+latest failure log has not been obtained. Android gameplay remains unverified.
