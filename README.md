@@ -1,5 +1,77 @@
 <div align="center">
 
+# Dragon's Crown Pro — Retroid Pocket Duo 판
+
+**[saulob/dragons-crown-pro-pc](https://github.com/saulob/dragons-crown-pro-pc) 안드로이드 포트(v2.0.0, FEXCore)에 레트로이드 포켓 듀오의 두 번째 화면을 붙인 포크**
+
+A fork of the Dragon's Crown Pro PC port's Android build for the **Retroid Pocket Duo**: a bottom-screen dashboard,
+dungeon helpers, Korean launcher and a Duo-safe Turnip driver.
+
+[변경 기록 / Changelog](CHANGELOG-DUO.md) · [듀오판 블로그](https://ep7oy.tistory.com) · [원작 후원 / Sponsor the original](https://github.com/sponsors/saulob)
+
+</div>
+
+> 게임은 들어 있지 않습니다. 직접 갖고 있는 Dragon's Crown Pro PS4 패키지(`.pkg`)나 게임 폴더로 설치합니다.
+> 포트 자체(런처, 온라인, 세이브, 그래픽 설정 등)는 모두 원작자 saulob의 작업이며, 아래 원본 README에 설명이 있습니다.
+
+## 듀오판에서 더한 것
+
+| | |
+| --- | --- |
+| **하단 화면 대시보드** | 게임을 켜면 듀오 아래 화면에 게임 메뉴·던전·요리·온라인·설명서 탭이 뜹니다. 터치로 쓰고, 게임 조작을 뺏지 않습니다. |
+| **게임 메뉴** | 포트의 환경 설정·치트 메뉴를 아래 화면 버튼으로 열고 조작합니다(키보드 F1 없이). |
+| **던전: 룬 마법** | 비석과 가진 룬으로 쓸 수 있는 룬 마법을 보여 주고, 원하는 효과를 누르면 룬 3개를 자동으로 입력합니다. |
+| **던전: 도둑 오토** | 주변 상자·문을 표시하고, 켜 두면 도둑이 대응하는 상자·문을 자동으로 찾아 엽니다. |
+| **요리** | 캠프에서 가진 재료로 만들 수 있는 요리를 그림으로 보여 주고, 누르면 1P가 자동으로 조리합니다. |
+| **온라인** | 런처의 친구 관리(친구 코드, 요청 수락·거절, 방 코드로 참가)를 아래 화면에서 합니다. |
+| **설명서** | 게임 설명서를 두 손가락으로 확대·이동하며 봅니다. |
+| **한글 런처** | 런처 문장 전체를 한국어로 옮겼습니다. 런처 **게임플레이 → Menu & Subtitles**를 한국어로 고르면 런처도 한국어가 됩니다. |
+| **듀오용 그래픽 드라이버** | 원본에 들어 있는 Turnip 26.3.1은 듀오(Adreno 722)에서 화면이 세로줄로 깨집니다. 듀오에서 정상으로 그리는 Turnip(Mesa 26.99.99)을 넣습니다. |
+| **런처 아래 버튼** | 원작자 후원과 듀오판 블로그를 대각선으로 반씩 나눈 버튼. |
+
+요리 자동은 실기에서 아직 덜 다듬어졌습니다. 이상한 점은 [블로그](https://ep7oy.tistory.com)나 이슈로 알려 주시면 제보 오는 대로 고칩니다.
+
+## 설치
+
+1. 같은 앱 ID(`io.github.dragonscrownpropc`)를 쓰므로, 원본 v2.0.0 앱이 **같은 서명**으로 깔려 있으면 그 위에 덮어 설치되고 설치한 게임과 세이브가 그대로 남습니다. 서명이 다르면 원본을 지운 뒤 설치해야 하니, 세이브를 먼저 내보내 두세요(런처 **세이브 → 내보내기**).
+2. 런처에서 **게임 관리**로 게임을 설치합니다(`.pkg` 또는 게임 폴더).
+3. 다른 앱의 세이브는 **세이브 → Import PS4 save**로 `SAVE0.DAT`이 든 폴더를 고르면 가져옵니다. 바뀌는 세이브는 자동으로 백업됩니다.
+4. **플레이**를 누르면 위 화면은 게임, 아래 화면은 대시보드가 됩니다.
+
+## 맥에서 빌드
+
+```bash
+tools/build-android.sh Release        # 결과: build/android/apk/dcp-android-release.apk
+```
+
+원본의 `tools/build-android.ps1 -Fex -Gpu`와 같은 단계를 macOS에서 합니다(NDK r30, FEXCore, Gradle 8.9). 필요한 것은
+스크립트 앞부분의 환경 변수로 넘깁니다.
+
+| 변수 | 내용 |
+| --- | --- |
+| `DCP_TURNIP_ASSETS` | 듀오용 Turnip 묶음 폴더. `turnip/<zip>`(안에 `vulkan.turnip.so`, `meta.json`)와 `turnip/turnip-driver.txt`(버전·해시) |
+| `DCP_RUNE_UI` | 하단 화면 그림 폴더. 자기 게임 파일로 만듭니다: `python3 tools/android_dash_build.py <app0 폴더> <작업 폴더>` → `<작업 폴더>/apk` |
+| `DCP_ICON` | 앱 아이콘으로 쓸 게임의 `sce_sys/icon0.png`. 없으면 원본 아이콘 |
+
+저장소에는 게임에서 나온 그림·글·글꼴이 하나도 없습니다. 하단 화면 그림과 아이콘은 빌드하는 사람이 자기 게임 파일로 만듭니다.
+자세한 구조는 [docs/ANDROID_DASHBOARD.md](docs/ANDROID_DASHBOARD.md)에 있습니다.
+
+## 브랜치
+
+- `codex/duo-fex` (기본): 원본 v2.0.0 FEX 앱 + 듀오 기능. 지금 쓰는 판.
+- `android`: 이전 Box64 판(`dev.dcpsrc.android`). 더는 고치지 않습니다.
+
+## 고마운 분들
+
+- **saulob**: Dragon's Crown Pro PC 포트와 안드로이드 포트 전체. 이 포크는 그 위에 듀오 화면만 얹었습니다. 마음에 드셨다면 [원작자 후원](https://github.com/sponsors/saulob)을 부탁드립니다.
+- **FEX-Emu**(FEXCore), **shadPS4**(렌더러), **Mesa Turnip**, **Dear ImGui**, **FreeType**.
+
+---
+
+<sub>아래는 원작 저장소의 README입니다. / The original README follows.</sub>
+
+<div align="center">
+
 # Dragon's Crown Pro - PC Port
 
 ### Dragon's Crown Pro, Vanillaware's PS4 side-scrolling beat 'em up, running natively on Windows, and experimentally on Linux, Steam Deck and Android (ARM64), with a new Boss Battle mode, Online Co-op, the TRG launcher and modern graphics and display options
