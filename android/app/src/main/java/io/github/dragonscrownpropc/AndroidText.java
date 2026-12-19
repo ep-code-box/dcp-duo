@@ -19,8 +19,11 @@ final class AndroidText {
     static final String PORTUGUESE_BRAZIL_KEY = "brazilian_portuguese";
     static final AndroidText ENGLISH = new AndroidText(false);
     static final AndroidText PORTUGUESE_BRAZIL = new AndroidText(true);
+    static final AndroidText KOREAN = new AndroidText(false, true);
 
     private static final Map<String, String> PT_BR;
+    private static final Map<String, String> KO;
+    static final String KOREAN_KEY = "korean";
 
     static {
         Map<String, String> m = new HashMap<>();
@@ -138,12 +141,108 @@ final class AndroidText {
         m.put("Failed; the previous installation is unchanged", "Falhou; a instalação anterior não foi alterada");
         m.put("Failed: %s; the previous installation is unchanged", "Falhou: %s; a instalação anterior não foi alterada");
         PT_BR = Collections.unmodifiableMap(m);
+        // dcp Duo: Korean, for the Korean launcher and the Korean game text.
+        m = new HashMap<>();
+        m.put("Game menu", "게임 메뉴");
+        m.put("Options (graphics, gameplay, trophies, cheats)", "옵션 (그래픽, 게임플레이, 트로피, 치트)");
+        m.put("Comms Wheel (online: right stick picks, Cross sends, Circle cancels)", "통신 휠 (온라인: 오른쪽 스틱으로 고르고 ×로 보내기, ○로 취소)");
+        m.put("Touchpad right click", "터치패드 오른쪽 클릭");
+        m.put("On-screen Controller", "화면 가상 패드");
+        m.put("Show virtual controls during gameplay, even when a physical controller is connected", "게임 중 화면에 가상 버튼을 보여 줍니다. 실제 컨트롤러가 연결돼 있어도 보입니다");
+        m.put("Show Settings Button", "설정 버튼 보이기");
+        m.put("The ≡ button at the top of the screen. When Off, open this menu with the Android Back gesture or button; the launcher's Controls page turns it back on", "화면 위쪽의 ≡ 버튼입니다. 끄면 안드로이드 뒤로 가기로 이 메뉴를 엽니다. 런처의 조작 페이지에서 다시 켤 수 있습니다");
+        m.put("On", "켜짐");
+        m.put("Off", "꺼짐");
+        m.put("Opacity", "투명도");
+        m.put("Size", "크기");
+        m.put("Cursor sensitivity (right stick)", "커서 감도 (오른쪽 스틱)");
+        m.put("Direct Touch (the game's pointer follows your finger)", "직접 터치 (게임 커서가 손가락을 따라감)");
+        m.put("Pointer above the finger", "커서를 손가락 위에");
+        m.put("Floating left stick (appears under the thumb on the left half)", "떠다니는 왼쪽 스틱 (왼쪽 절반에서 엄지 밑에 나타남)");
+        m.put("Edit controller layout", "버튼 배치 편집");
+        m.put("Reset controller layout", "버튼 배치 초기화");
+        m.put("Reset controller layout?", "버튼 배치를 초기화할까요?");
+        m.put("All buttons go back to their default places, sizes and opacity.", "모든 버튼이 기본 위치·크기·투명도로 돌아갑니다.");
+        m.put("All buttons go back to their default places and sizes.", "모든 버튼이 기본 위치·크기로 돌아갑니다.");
+        m.put("Cancel", "취소");
+        m.put("Reset", "초기화");
+        m.put("Resume", "계속하기");
+        m.put("Exit Game", "게임 종료");
+        m.put("Exit the game?", "게임을 종료할까요?");
+        m.put("The game closes after any save in progress, as the title menu's Exit Game.", "진행 중인 저장을 마친 뒤 게임이 닫힙니다. 타이틀 메뉴의 게임 종료와 같습니다.");
+        m.put("Exit", "종료");
+        m.put("RESET", "초기화");
+        m.put("DONE", "완료");
+        m.put("Drag a button to move and select it", "버튼을 끌어서 옮기고 선택하세요");
+        m.put("Drag to move · −/+ to resize · DONE when finished", "끌어서 이동 · −/+로 크기 · 끝나면 완료");
+        m.put("On-screen PlayStation controller", "화면 플레이스테이션 패드");
+        m.put("On-screen Xbox controller", "화면 엑스박스 패드");
+        m.put("Enter text", "글자 입력");
+        m.put("OK", "확인");
+        m.put("Back returns to the launcher.", "뒤로 가기를 누르면 런처로 돌아갑니다.");
+        m.put("Hide keyboard", "키보드 숨기기");
+        m.put("Link not opened", "링크를 열지 못함");
+        m.put("No browser or app on this device can open this link.", "이 기기에 이 링크를 열 수 있는 브라우저나 앱이 없습니다.");
+        m.put("This address cannot be opened on Android.", "이 주소는 안드로이드에서 열 수 없습니다.");
+        m.put("Copy link", "링크 복사");
+        m.put("Link copied", "링크를 복사했습니다");
+        m.put("Close", "닫기");
+        m.put("The launcher could not start; the session log has the reason.", "런처를 시작하지 못했습니다. 이유는 세션 로그에 있습니다.");
+        m.put("Open recovery tools", "복구 도구 열기");
+        m.put("Recovery tools", "복구 도구");
+        m.put("Check and diagnose the game outside the launcher. Each action runs in a separate process.", "런처 밖에서 게임을 점검하고 진단합니다. 각 작업은 별도 프로세스에서 실행됩니다.");
+        m.put("Installed game information", "설치된 게임 정보");
+        m.put("Check installed game", "설치된 게임 점검");
+        m.put("Device diagnostics", "기기 진단");
+        m.put("Vulkan capability report", "Vulkan 기능 보고서");
+        m.put("Export diagnostic log", "진단 로그 내보내기");
+        m.put("Log copy for USB (Download)", "USB용 로그 사본 (Download)");
+        m.put("Back to the launcher", "런처로 돌아가기");
+        m.put("Cancel the running operation", "진행 중인 작업 취소");
+        m.put("Stop the operation now", "지금 작업 중단");
+        m.put("Idle", "대기 중");
+        m.put("Wait for the running operation to finish.", "진행 중인 작업이 끝날 때까지 기다려 주세요.");
+        m.put("Running…", "실행 중…");
+        m.put("Already installed", "이미 설치됨");
+        m.put("Reinstall", "다시 설치");
+        m.put("Keep the installation", "설치 유지");
+        m.put("This build", "이 빌드");
+        m.put("Reading game metadata", "게임 정보 읽는 중");
+        m.put("Validating source", "원본 확인 중");
+        m.put("Extracting or importing files", "파일 풀거나 가져오는 중");
+        m.put("Preparing executable", "실행 파일 준비 중");
+        m.put("Generating runtime data", "실행 데이터 만드는 중");
+        m.put("Validating installation", "설치 확인 중");
+        m.put("Activating installation", "설치 적용 중");
+        m.put("Starting…", "시작하는 중…");
+        m.put("Stage %d of %d: %s", "%d/%d단계: %s");
+        m.put("Game: ", "게임: ");
+        m.put("File: ", "파일: ");
+        m.put("Processed: %s of %s (%d%%)", "처리: %s / %s (%d%%)");
+        m.put("Speed: %.1f MiB/s", "속도: %.1f MiB/s");
+        m.put(", about %s left", ", 약 %s 남음");
+        m.put(", ETA: Calculating", ", 남은 시간: 계산 중");
+        m.put("Speed: Calculating, ETA: Calculating", "속도: 계산 중, 남은 시간: 계산 중");
+        m.put("Elapsed: %d:%02d", "경과: %d:%02d");
+        m.put("Result: ", "결과: ");
+        m.put("Time: %d:%02d", "시간: %d:%02d");
+        m.put("Installed", "설치됨");
+        m.put("Cancelled; the previous installation is unchanged", "취소됨. 이전 설치는 그대로입니다");
+        m.put("Failed; the previous installation is unchanged", "실패. 이전 설치는 그대로입니다");
+        m.put("Failed: %s; the previous installation is unchanged", "실패: %s. 이전 설치는 그대로입니다");
+        KO = Collections.unmodifiableMap(m);
     }
 
     private final boolean portuguese;
+    private final boolean korean;
 
     private AndroidText(boolean portuguese) {
+        this(portuguese, false);
+    }
+
+    private AndroidText(boolean portuguese, boolean korean) {
         this.portuguese = portuguese;
+        this.korean = korean;
     }
 
     boolean portuguese() {
@@ -152,8 +251,8 @@ final class AndroidText {
 
     /** The text for English `english`; English when it has no translation. */
     String t(String english) {
-        if (!portuguese) return english;
-        String text = PT_BR.get(english);
+        if (!portuguese && !korean) return english;
+        String text = (korean ? KO : PT_BR).get(english);
         return text != null ? text : english;
     }
 
@@ -168,7 +267,9 @@ final class AndroidText {
         if (ENGLISH_KEY.equals(game) || PORTUGUESE_BRAZIL_KEY.equals(game)) {
             return PORTUGUESE_BRAZIL_KEY.equals(game) ? PORTUGUESE_BRAZIL : ENGLISH;
         }
-        return PORTUGUESE_BRAZIL_KEY.equals(value(ini, "launcher_language")) ? PORTUGUESE_BRAZIL : ENGLISH;
+        String launcher = value(ini, "launcher_language");
+        if (KOREAN_KEY.equals(launcher) || KOREAN_KEY.equals(game)) return KOREAN;
+        return PORTUGUESE_BRAZIL_KEY.equals(launcher) ? PORTUGUESE_BRAZIL : ENGLISH;
     }
 
     /** From `game`/user/dcp.ini; English without one. */
