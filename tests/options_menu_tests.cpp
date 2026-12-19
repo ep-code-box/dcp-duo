@@ -924,6 +924,7 @@ void TestLauncherParity() {
         "online_connection_test_port",
         "show_ping",
         "show_in_lobby", "early_story_online", "share_boss_battle_statistics", "share_device_diagnostics",
+        "quad_list_route", "android_performance_hints",
         "leaderboards_notice", "leaderboard_participation",
         "dcp_japanese_npc_voices",
         "controller_exit_shortcut",
@@ -1482,10 +1483,10 @@ void TestOnlinePage() {
     Check(rows[2].warn && !rows[2].lit, "a limited verdict is flagged");
 
     const dcp::OnlinePlayer players[] = {
-        {"1", "Bob", false, false, "", "", 0},
-        {"2", "Cy", true, false, "Windows", "0.9.0", dcp::net::kOnlineProtocolVersion},
-        {"3", "Di", true, true, "Linux", "0.9.0", dcp::net::kOnlineProtocolVersion},
-        {"4", "Ed", true, true, "Windows", "0.1.0", dcp::net::kOnlineProtocolVersion + 7},
+        {"1", "Bob", false, false, "", "", 0, ""},
+        {"2", "Cy", true, false, "Windows", "0.9.0", dcp::net::kOnlineProtocolVersion, ""},
+        {"3", "Di", true, true, "Linux", "0.9.0", dcp::net::kOnlineProtocolVersion, ""},
+        {"4", "Ed", true, true, "Windows", "0.1.0", dcp::net::kOnlineProtocolVersion + 7, ""},
     };
     dcp::online::FillFriends(page, std::vector<dcp::OnlinePlayer>(std::begin(players), std::end(players)));
     rows = OnlineRowsOf(page);
@@ -1720,10 +1721,8 @@ void TestExitGameHotkeyInfo(const fs::path& folder) {
     Check(Contains(menu, "or_off(DcpOptions::CommsWheelHotkeyText(KeyText(settings.comms_key), settings.comms_wheel_chord, family))"),
           "DCP-TWGQWK Options menu shows Comms Wheel key and controller shortcut");
 
-    Check(DcpControllerLabels::Resolve(true, false) == Family::kXbox &&
-              DcpControllerLabels::Resolve(true, true) == Family::kPlayStation &&
-              DcpControllerLabels::Resolve(false, false) == Family::kPlayStation,
-          "Xbox prompts follow the setting, and the on-screen controller alone is always PlayStation");
+    Check(DcpControllerLabels::Resolve(true) == Family::kXbox && DcpControllerLabels::Resolve(false) == Family::kPlayStation,
+          "button names follow the Controller prompts setting, on-screen controller included");
     Check(DcpControllerLabels::Shortcut(Family::kXbox, "L1 + R1 + Options") == "LB + RB + Menu" &&
               DcpControllerLabels::Shortcut(Family::kXbox, "Cross") == "A" &&
               DcpControllerLabels::Shortcut(Family::kXbox, "D-pad Up") == "D-pad Up",

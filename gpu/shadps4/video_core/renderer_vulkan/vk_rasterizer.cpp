@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <chrono>
 #include <xxhash.h>
 #include "character_highlight.h"
@@ -23,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "dcp_settings.h"
@@ -94,16 +96,28 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
             .static_pipeline_state = !caps.dynamic_state3,
             .dynamic_vertex_input = caps.vertex_input_dynamic_state,
             .feedback_loop = caps.feedback_loop,
+            .quad_requested = QuadListRoute::Key(QuadListRoute::Requested()),
+            .quad_effective = QuadListRoute::Key(QuadListRoute::Effective(
+                QuadListRoute::Requested(), instance.IsGeometryStageSupported())),
         });
         std::printf("Issue84 diag: active vendor=%#06x feedback_layout_only=%s "
                     "provoking_per_pipeline=%s depth_bounds=%s tessellation=%s geometry=%s "
-                    "rect_quad_lists=tessellation\n",
+                    "rect_lists=tessellation quad_lists=%s\n",
                     instance.GetVendorID(),
                     instance.IsAttachmentFeedbackLoopLayoutOnlyAvailable() ? "yes" : "no",
                     instance.IsProvokingVertexModePerPipelineSupported() ? "yes" : "no",
                     instance.IsDepthBoundsSupported() ? "yes" : "no",
                     instance.IsTessellationSupported() ? "yes" : "no",
-                    instance.IsGeometryStageSupported() ? "yes" : "no");
+                    instance.IsGeometryStageSupported() ? "yes" : "no",
+                    QuadListRoute::Name(QuadListRoute::Effective(
+                        QuadListRoute::Requested(), instance.IsGeometryStageSupported())));
+    }
+    if (QuadListRoute::Requested() != QuadListRoute::Route::Tessellation) {
+        std::printf("Quad lists: %s route requested, using %s\n",
+                    QuadListRoute::Requested() == QuadListRoute::Route::Geometry ? "geometry"
+                                                                                : "triangles",
+                    QuadListRoute::Name(QuadListRoute::Effective(
+                        QuadListRoute::Requested(), instance.IsGeometryStageSupported())));
     }
     if (DrawPipeWanted()) {
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
@@ -1006,9 +1020,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     PrepareRenderState(pipeline);
     const PreparedDraw* draw_prepared = bind_prepared;
+    const bool quad_triangles = pipeline->GetGraphicsKey().quad_list_triangles;
     // dcp: vertex and index buffers are resolved while the helper binds textures (their
     // commands are recorded after BeginRendering, as before).
-    draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed, true, false};
+    draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed && !quad_triangles, true, false};
     const bool bound = BindResources(pipeline);
     bind_prepared = nullptr; // indirect draws and dispatches bind without prepared sharps
     const bool inputs_resolved = draw_inputs.resolved;
@@ -1044,14 +1059,20 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
-        if (is_indexed) {
+        if (is_indexed && !quad_triangles) {
             ResolveIndexBuffer(index_offset);
         }
+    }
+    u32 num_indices = regs.num_indices;
+    bool draw_indexed = is_indexed;
+    if (quad_triangles) {
+        num_indices = ResolveQuadListTriangles(pipeline, is_indexed, index_offset);
+        draw_indexed = num_indices != 0;
     }
 
     RelocateBindings();
     EmitVertexBuffers();
-    if (is_indexed) {
+    if (draw_indexed) {
         EmitIndexBuffer();
     }
     if (needs_barrier) {
@@ -1085,16 +1106,15 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 
     const vk::Pipeline handle = pipeline->Handle();
     const vk::Pipeline square = SquarePass(*pipeline);
-    const u32 num_indices = regs.num_indices;
     if (issue84_diag.Enabled()) {
-        ReportIssue84Diag(pipeline, is_indexed, num_indices, false);
+        ReportIssue84Diag(pipeline, is_indexed, regs.num_indices, false);
     }
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
     const bool skip_water_reader = SkipsNarrowWaterReader(pipeline);
     if (highlight.active && highlight.slot == highlight_slot && !skip_water_reader) {
-        RecordHighlightMask(pipeline, is_indexed, num_indices, num_instances, first_vertex,
+        RecordHighlightMask(pipeline, draw_indexed, num_indices, num_instances, first_vertex,
                             first_instance);
     }
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
@@ -1102,7 +1122,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             return;
         }
         const auto draw = [&] {
-            if (is_indexed) {
+            if (draw_indexed) {
                 cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex),
                                    first_instance);
             } else {
@@ -1172,6 +1192,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     const DrawIndirectParams params = {
         .vertex_sgpr_offset = vertex_sgpr_offset,
         .instance_sgpr_offset = instance_sgpr_offset,
+        .indirect = true,
     };
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params);
     if (!pipeline) {
@@ -1470,7 +1491,8 @@ void Rasterizer::Finish() {
 
 void Rasterizer::OnSubmit() {
     DrainDrawPipe();
-    if (fault_process_pending) {
+    buffer_cache.ResolveFaults();
+    if (fault_process_pending || buffer_cache.HasDeferredFaults()) {
         fault_process_pending = false;
         buffer_cache.ProcessFaultBuffer();
     }
@@ -1923,6 +1945,67 @@ void Rasterizer::ResolveIndexBuffer(u32 index_offset) {
         buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, offset, index_buffer_size);
     index_bind = {buffer->Handle(), offset, index_type};
+}
+
+u32 Rasterizer::ResolveQuadListTriangles(const GraphicsPipeline* pipeline, bool is_indexed,
+                                         u32 index_offset) {
+    const auto& regs = Regs();
+    const u32 count = regs.num_indices;
+    const u64 out_count = QuadListRoute::TriangleIndexCount(count);
+    if (out_count == 0) {
+        return 0;
+    }
+    if (out_count > QuadListRoute::kMaxTriangleIndices) {
+        NoteQuadListTrianglesSkip("more quads than the conversion limit");
+        return 0;
+    }
+    const bool index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+    const void* source = nullptr;
+    if (is_indexed) {
+        const u32 index_size = index16 ? sizeof(u16) : sizeof(u32);
+        const VAddr address =
+            regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size;
+        const u64 bytes = u64(count) * index_size;
+        if (!memory->IsValidGpuMapping(address, bytes)) {
+            NoteQuadListTrianglesSkip("index buffer outside mapped GPU memory");
+            return 0;
+        }
+        // Indices the GPU wrote are read back first, as indirect draw counts are.
+        if (buffer_cache.IsRegionGpuModified(address, bytes)) {
+            runtime.FlushBarriers();
+            buffer_cache.ReadMemory(address, bytes, false, false);
+        }
+        source = reinterpret_cast<const void*>(address);
+    }
+    auto& stream = buffer_cache.GetStreamBuffer();
+    const auto [data, offset] = stream.Map(out_count * sizeof(u32), sizeof(u32));
+    if (!data) {
+        NoteQuadListTrianglesSkip("no stream buffer space for the converted indices");
+        return 0;
+    }
+    const auto& key = pipeline->GetGraphicsKey();
+    const bool host_last =
+        GpuCompat::ChoosePipelineState(instance.GetGpuCapabilities()).provoking_vertex_state;
+    const auto order = QuadListRoute::TriangleOrder(
+        key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last, host_last);
+    auto* out = reinterpret_cast<u32*>(data);
+    const bool restart = (regs.enable_primitive_restart & 1) != 0;
+    const u32 written =
+        !source  ? QuadListRoute::EmitSequentialTriangles(order, count, out)
+        : index16 ? QuadListRoute::EmitTriangles<u16>(order, source, count, restart,
+                                                     regs.primitive_restart_index, out)
+                  : QuadListRoute::EmitTriangles<u32>(order, source, count, restart,
+                                                     regs.primitive_restart_index, out);
+    stream.Commit();
+    index_bind = {stream.Handle(), offset, vk::IndexType::eUint32};
+    return written;
+}
+
+void Rasterizer::NoteQuadListTrianglesSkip(const char* reason) {
+    static std::atomic<u32> notes{0};
+    if (notes.fetch_add(1, std::memory_order_relaxed) < 8) {
+        std::printf("Quad lists: triangles route skipped a draw: %s\n", reason);
+    }
 }
 
 void Rasterizer::RelocateBindings() {
@@ -2878,6 +2961,39 @@ void Rasterizer::ReportWaterDiag(const GraphicsPipeline* pipeline) {
     }
 }
 
+void Rasterizer::FillIssue84PipelineSample(const GraphicsPipeline* pipeline,
+                                           DcpIssue84Diag::DrawInfo& info) const {
+    const auto& regs = Regs();
+    const auto& fetch = pipeline->GetFetchShader();
+    if (fetch) {
+        const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
+        info.num_vertex_attribs =
+            static_cast<u8>(std::min<std::size_t>(fetch->attributes.size(), 255));
+        for (u32 i = 0; i < info.num_vertex_attribs && i < DcpIssue84Diag::kMaxSampledAttribs;
+             ++i) {
+            const auto& attrib = fetch->attributes[i];
+            const auto buffer = attrib.GetSharp(vs_info);
+            info.vertex_attribs[i] = {
+                .data_format = static_cast<u8>(buffer.GetDataFmt()),
+                .num_format = static_cast<u8>(buffer.GetNumberFmt()),
+                .elements = attrib.num_elements,
+                .stride = static_cast<u16>(std::min<u32>(buffer.GetStride(), 0xffff)),
+            };
+        }
+    }
+    const u32 num_inputs =
+        std::min<u32>(regs.num_interp, static_cast<u32>(regs.ps_inputs.size()));
+    info.ps_inputs = static_cast<u8>(num_inputs);
+    for (u32 i = 0; i < num_inputs; ++i) {
+        if (regs.ps_inputs[i].flat_shade) {
+            ++info.ps_flat_inputs;
+        }
+    }
+    if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)]) {
+        info.ps_textures = static_cast<u8>(std::min<std::size_t>(ps->images.size(), 255));
+    }
+}
+
 void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_indexed,
                                    u32 vertex_count, bool indirect) {
     const u32 frame = DcpWaterDiag::Frame();
@@ -2896,9 +3012,14 @@ void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_ind
     info.vertex_count = vertex_count;
     info.indexed = is_indexed;
     info.indirect = indirect;
+    info.quad_route = static_cast<u8>(key.quad_list_triangles  ? QuadListRoute::Route::Triangles
+                                      : key.quad_list_geometry ? QuadListRoute::Route::Geometry
+                                                               : QuadListRoute::Route::Tessellation);
     info.provoking_last = key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last;
-    if (issue84_diag.NotePipeline(info.pipeline_hash,
-                                  DcpIssue84Diag::IsTessEmulated(info.prim_type))) {
+    info.first_use = issue84_diag.NotePipeline(info.pipeline_hash,
+                                               DcpIssue84Diag::IsTessEmulated(info.prim_type));
+    if (info.first_use) {
+        FillIssue84PipelineSample(pipeline, info);
         const auto depth = LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format);
         const bool depth_fallback =
             depth != vk::Format::eUndefined &&
@@ -3400,7 +3521,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
     UpdateViewportScissorState();
     UpdateDepthStencilState();
-    UpdatePrimitiveState(is_indexed);
+    UpdatePrimitiveState(is_indexed, pipeline->GetGraphicsKey());
     UpdateRasterizationState();
     UpdateColorBlendingState(pipeline);
 
@@ -3867,7 +3988,9 @@ void Rasterizer::UpdateDepthStencilState() const {
     }
 }
 
-void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
+void Rasterizer::UpdatePrimitiveState(const bool is_indexed, const GraphicsPipelineKey& key) const {
+    const bool quad_list_geometry = key.quad_list_geometry;
+    const bool quad_list_triangles = key.quad_list_triangles;
     const auto& regs = Regs();
     auto& dynamic_state = scheduler.GetDynamicState();
 
@@ -3879,16 +4002,20 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
                topology == vk::PrimitiveTopology::eLineListWithAdjacency ||
                topology == vk::PrimitiveTopology::eTriangleListWithAdjacency;
     };
-    const auto is_patch_list_topology = [](const AmdGpu::PrimitiveType type) {
+    const auto is_patch_list_topology = [=](const AmdGpu::PrimitiveType type) {
         // Quad and rect lists are emulated using tessellation.
         return type == AmdGpu::PrimitiveType::PatchPrimitive ||
-               type == AmdGpu::PrimitiveType::QuadList || type == AmdGpu::PrimitiveType::RectList;
+               (type == AmdGpu::PrimitiveType::QuadList && !quad_list_geometry &&
+                !quad_list_triangles) ||
+               type == AmdGpu::PrimitiveType::RectList;
     };
 
-    const auto prim_restart =
-        (regs.enable_primitive_restart & 1) != 0 &&
-        (instance.IsListRestartSupported() || !is_list_topology(regs.primitive_type)) &&
-        (instance.IsPatchListRestartSupported() || !is_patch_list_topology(regs.primitive_type));
+    // The triangles route resolves restart while converting the indices.
+    const auto prim_restart = QuadListRoute::PrimitiveRestart(
+        (regs.enable_primitive_restart & 1) != 0 && !quad_list_triangles,
+        quad_list_geometry || quad_list_triangles || is_list_topology(regs.primitive_type),
+        is_patch_list_topology(regs.primitive_type), instance.IsListRestartSupported(),
+        instance.IsPatchListRestartSupported());
     ASSERT_MSG(!is_indexed || !prim_restart || regs.primitive_restart_index == 0xFFFF ||
                    regs.primitive_restart_index == 0xFFFFFFFF,
                "Primitive restart index other than -1 is not supported yet");

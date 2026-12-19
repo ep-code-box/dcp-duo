@@ -11,10 +11,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -26,11 +28,13 @@
 #include "dcp_touchscreen.h"
 #include "device_probe.h"
 #include "game_import.h"
+#include "game_storage.h"
 #include "game_surface.h"
 #include "guest_cpu.h"
 #include "guest_selftest.h"
 #include "install_benchmark.h"
 #include "install_session.h"
+#include "net/online_version.h"
 #include "runtime_memory_selftest.h"
 #include "runtime_pad_android.h"
 #include "vulkan_driver.h"
@@ -44,10 +48,6 @@
 // runtime_memory.c: set around a speculative guest read of the renderer.
 extern "C" __thread sigjmp_buf* runtime_fault_recover;
 extern "C" int runtime_online_play_enabled(void);
-#endif
-
-#ifndef DCP_ANDROID_VERSION
-#error DCP_ANDROID_VERSION comes from the project VERSION (android/native/CMakeLists.txt)
 #endif
 
 // tools/build-android.ps1 writes this header before every build; BuildConfig.DCP_BUILD_FINGERPRINT holds the same value.
@@ -312,8 +312,8 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeIn
         dcp_log_capture_stdio();
         InstallFaultLogging();
     }
-    dcp_log("native library: Dragon's Crown Pro PC %s (Android %s, experimental), build %s, pid %d", DCP_ANDROID_VERSION,
-            kAbi, DCP_BUILD_FINGERPRINT, static_cast<int>(getpid()));
+    dcp_log("native library: Dragon's Crown Pro PC %s (Android %s, experimental), build %s, pid %d",
+            dcp::net::port_version().c_str(), kAbi, DCP_BUILD_FINGERPRINT, static_cast<int>(getpid()));
     static const std::string build_id = LibraryBuildId();
     dcp_log("native library: BuildId %s", build_id.c_str());
     dcp_log("guest CPU backend: %s", guest_cpu_backend_name());
@@ -329,7 +329,7 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLog(J
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeBuildInfo(JNIEnv* env, jclass) {
-    std::string text = std::string("version: ") + DCP_ANDROID_VERSION + "\nbuild: " + DCP_BUILD_FINGERPRINT +
+    std::string text = std::string("version: ") + dcp::net::port_version() + "\nbuild: " + DCP_BUILD_FINGERPRINT +
                        "\nnative abi: " + kAbi + "\nguest CPU backend: " + guest_cpu_backend_name() + "\n";
 #ifdef DCP_FEX_COMMIT
     text += std::string("FEXCore: ") + DCP_FEX_COMMIT + "\n";
@@ -386,28 +386,47 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nat
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriver(
-    JNIEnv* env, jclass, jstring request, jstring hook_dir, jobjectArray bundled, jstring generations,
-    jobjectArray imported) {
-    // {directory, library, name, error}
+    JNIEnv* env, jclass, jstring request, jstring hook_dir, jstring health_dir, jstring blocked, jobjectArray bundled,
+    jobjectArray legacy, jobjectArray custom, jobjectArray extra, jstring recommendation, jstring memory_mode) {
+    // {directory, library, name, error, id, family, generations, minimum API, version, library SHA-256, page size,
+    // models, memory modes, SYSMEM GPUs, experimental GPUs} (VulkanDriverStore.fields)
+    static constexpr jsize kFields = 15;
     const auto fields = [env](jobjectArray array) {
-        std::array<std::string, 4> out;
-        for (jsize i = 0; i < 4; ++i) {
+        std::array<std::string, kFields> out;
+        const jsize count = array ? std::min(env->GetArrayLength(array), kFields) : 0;
+        for (jsize i = 0; i < count; ++i) {
             const auto item = static_cast<jstring>(env->GetObjectArrayElement(array, i));
             out[i] = String(env, item);
             env->DeleteLocalRef(item);
         }
         return out;
     };
+    const auto package = [](const std::array<std::string, kFields>& f) {
+        return dcp_driver_package{f[0].c_str(), f[1].c_str(), f[2].c_str(), f[3].c_str(),
+                                  f[4].c_str(), f[5].c_str(), f[6].c_str(), std::atoi(f[7].c_str()),
+                                  f[8].c_str(), f[9].c_str(), std::atol(f[10].c_str()), f[11].c_str(),
+                                  f[12].c_str(), f[13].c_str(), f[14].c_str()};
+    };
     const auto ours = fields(bundled);
-    const auto theirs = fields(imported);
-    const dcp_driver_package bundled_package{ours[0].c_str(), ours[1].c_str(), ours[2].c_str(), ours[3].c_str()};
-    const dcp_driver_package imported_package{theirs[0].c_str(), theirs[1].c_str(), theirs[2].c_str(),
-                                              theirs[3].c_str()};
-    char message[512] = "";
-    const int result = dcp_vulkan_driver_configure(String(env, request).c_str(), String(env, hook_dir).c_str(),
-                                                   &bundled_package, String(env, generations).c_str(),
-                                                   &imported_package, message, sizeof(message));
+    const auto old = fields(legacy);
+    const auto theirs = fields(custom);
+    const auto chosen = fields(extra);
+    const std::string request_text = String(env, request), hooks = String(env, hook_dir),
+                      health = String(env, health_dir), failed = String(env, blocked),
+                      recommended = String(env, recommendation), memory = String(env, memory_mode);
+    const dcp_driver_selection selection{request_text.c_str(), hooks.c_str(), health.c_str(), failed.c_str(),
+                                         package(ours), package(old), package(theirs), package(chosen),
+                                         recommended.c_str(), memory.c_str()};
+    char message[1024] = "";
+    const int result = dcp_vulkan_driver_configure(&selection, message, sizeof(message));
     return Java(env, (std::string(result == 0 ? "" : "NOT APPLIED: ") + message).c_str());
+}
+
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriverIdentity(JNIEnv* env,
+                                                                                                   jclass) {
+    char identity[1024] = "";
+    dcp_vulkan_driver_identity(identity, sizeof(identity));
+    return Java(env, identity);
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriverReport(JNIEnv* env, jclass) {
@@ -658,6 +677,13 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeAc
     DcpActiveGame active{};
     if (dcp_game_active_info(String(env, game_dir).c_str(), &active) != 0) return Java(env, "");
     return Java(env, std::string(active.title_id) + "\n" + active.build_label);
+}
+
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeGameStorageRoot(JNIEnv* env, jclass,
+                                                                                              jstring game_dir) {
+    namespace storage = dcp::android::storage;
+    const storage::Location location = storage::Resolve(std::filesystem::path(String(env, game_dir)));
+    return Java(env, location.available() ? location.record.root.string() : std::string());
 }
 
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeCancelGameBoot(JNIEnv*, jclass) {

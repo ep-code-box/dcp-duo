@@ -25,19 +25,10 @@
 #endif
 #include "imgui.h"
 
-#if defined(__ANDROID__) && !defined(DCP_DUO)
-extern "C" int32_t runtime_pad_android_device(int player);
-#endif
-
 namespace DcpOptionsUi {
 
 DcpControllerLabels::Family PromptFamily() {
-#if defined(__ANDROID__) && !defined(DCP_DUO)
-    const bool on_screen_controller_only = runtime_pad_android_device(1) < 0;
-#else
-    const bool on_screen_controller_only = false;
-#endif
-    return DcpControllerLabels::Resolve(DcpSettings::Get().xbox_prompts, on_screen_controller_only);
+    return DcpControllerLabels::Resolve(DcpSettings::Get().xbox_prompts);
 }
 
 namespace {

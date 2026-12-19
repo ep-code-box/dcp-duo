@@ -93,12 +93,16 @@ $expectedAssets = @('assets/launcher/README.md', 'assets/launcher/header-art.png
     'assets/launcher/home_background.png', 'assets/launcher/sponsor-heart.png', 'assets/launcher/sponsor-heart.svg', 'assets/launcher/icons/SOURCES.md') +
     @('home', 'play', 'display', 'graphics', 'gameplay', 'online', 'leaderboards', 'cheats', 'controls', 'trophies', 'save', 'editor',
       'bug-report', 'about', 'appearance', 'inventory', 'back', 'download', 'wifi', 'avatar', 'ineligible', 'medal', 'medal-1st',
-      'medal-2nd', 'medal-3rd' | ForEach-Object { "assets/launcher/icons/$_.svg" }) +
+      'medal-2nd', 'medal-3rd', 'opencrown' | ForEach-Object { "assets/launcher/icons/$_.svg" }) +
     @('back', 'crouch-entry', 'crouch', 'slide', 'staff-down', 'staff-up', 'turning-back' | ForEach-Object { "assets/launcher/wizard-hood/$_.png" })
 $assets = @(Get-GitLines @('ls-files', '--cached', '--others', '--exclude-standard', '--', 'assets/launcher') | Sort-Object -Unique |
     Where-Object { Test-Path -LiteralPath (Join-Path $root $_) })
 foreach ($file in $assets | Where-Object { $expectedAssets -notcontains $_ }) { Fail $hygiene "unexpected launcher asset: $file" }
 foreach ($file in $expectedAssets | Where-Object { $assets -notcontains $_ }) { Fail $hygiene "missing launcher asset: $file" }
+$openCrownIcon = Join-Path $root 'assets/launcher/icons/opencrown.svg'
+if ((Test-Path -LiteralPath $openCrownIcon) -and (Get-FileHash -LiteralPath $openCrownIcon -Algorithm SHA256).Hash -ne 'BEE4189797715B9D92C16FDAF9D66FE7C4BF9D021003A3C1F574C6A7A2F82DEE') {
+    Fail $hygiene 'assets/launcher/icons/opencrown.svg is not the official OpenCrown artwork (assets/launcher/icons/SOURCES.md)'
+}
 
 $check = @(& git diff --check 2>&1 | ForEach-Object { "$_" })
 if ($LASTEXITCODE -ne 0) { Fail $hygiene "git diff --check:`n  $($check -join "`n  ")" }
@@ -131,6 +135,13 @@ if (-not $trgLine) {
         if ([IO.File]::ReadAllBytes($patch.FullName) -contains 13) { Fail $patches "$($patch.Name) has CR line endings" }
     }
 
+    foreach ($fetcher in 'tools\_common.ps1', 'tools\build.sh') {
+        $fetchText = [IO.File]::ReadAllText((Join-Path $root $fetcher))
+        if ($fetchText -notmatch 'core\.autocrlf=false[^\r\n]*checkout' -or $fetchText -notmatch 'core\.autocrlf=false[^\r\n]*apply') {
+            Fail $patches "$fetcher must checkout and apply dependencies with core.autocrlf=false: the fetched sources would differ per machine and tool"
+        }
+    }
+
     $stamp = Join-Path $trgDir '.dcp_commit'
     $fingerprint = Get-PatchFingerprint $series
     $expected = if ($fingerprint) { "$commit`n$fingerprint" } else { $commit }
@@ -142,16 +153,16 @@ if (-not $trgLine) {
     try {
         if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
         $ready = $false
-        & git clone --quiet --no-checkout --local $trgDir $work 2>&1 | Out-Null
+        & git -c core.autocrlf=false clone --quiet --no-checkout --local $trgDir $work 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { Fail $patches "cannot clone third_party\trg-launcher" }
         else {
-            & git -C $work -c advice.detachedHead=false checkout --quiet $commit 2>&1 | Out-Null
+            & git -C $work -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet $commit 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { Fail $patches "the pinned revision $commit is not in third_party\trg-launcher" } else { $ready = $true }
         }
         if ($ready) {
             $applied = 0
             foreach ($patch in $series) {
-                $output = @(& git -C $work apply $patch.FullName 2>&1 | ForEach-Object { "$_" })
+                $output = @(& git -C $work -c core.autocrlf=false apply $patch.FullName 2>&1 | ForEach-Object { "$_" })
                 if ($LASTEXITCODE -ne 0) { Fail $patches "$($patch.Name) does not apply on top of $($applied) earlier patches to $($commit.Substring(0, 7)): $($output -join ' ')"; break }
                 $applied++
             }
@@ -167,7 +178,12 @@ if (-not $trgLine) {
                         $same = [IO.File]::ReadAllBytes($mine).Length -eq [IO.File]::ReadAllBytes($theirs).Length -and
                                 (Get-FileSha256 $mine) -eq (Get-FileSha256 $theirs)
                     }
-                    if (-not $same) { Fail $patches "third_party\trg-launcher\$file differs from the patch chain (edited by hand?)" }
+                    if (-not $same) {
+                        $lineEndingsOnly = (Test-Path -LiteralPath $mine) -and (Test-Path -LiteralPath $theirs) -and
+                            ([IO.File]::ReadAllText($mine) -replace "`r`n", "`n") -ceq ([IO.File]::ReadAllText($theirs) -replace "`r`n", "`n")
+                        $why = if ($lineEndingsOnly) { 'differs only in line endings: it was fetched with core.autocrlf (remove its .dcp_commit to refetch as LF)' } else { 'differs from the patch chain (edited by hand?)' }
+                        Fail $patches "third_party\trg-launcher\$file $why"
+                    }
                 }
             }
         }
@@ -180,11 +196,11 @@ if (-not $trgLine) {
 
 $warnings = 'launcher-warnings'
 $windows = 'launcher-parity-windows'
-$units = @('launcher/page_icons.cpp', 'launcher/header_art.cpp', 'launcher/home_stats.cpp', 'launcher/home_art.cpp', 'launcher/home_community.cpp', 'launcher/home_portraits.cpp', 'launcher/home_page.cpp', 'launcher/launcher.cpp', 'launcher/online_page.cpp', 'launcher/trophy_page.cpp',
+$units = @('launcher/page_icons.cpp', 'launcher/header_art.cpp', 'launcher/home_stats.cpp', 'launcher/home_art.cpp', 'launcher/home_community.cpp', 'launcher/home_portraits.cpp', 'launcher/home_page.cpp', 'launcher/launcher.cpp', 'launcher/online_page.cpp', 'launcher/online_lists.cpp', 'launcher/trophy_page.cpp',
            'launcher/incident_page.cpp', 'launcher/incident_report.cpp', 'launcher/log_scrubber.cpp', 'launcher/my_reports.cpp',
            'launcher/report_history.cpp', 'launcher/headless.cpp', 'launcher/game_patches.cpp', 'launcher/save_page.cpp',
            'launcher/save_page_model.cpp', 'launcher/save_import.cpp', 'launcher/save_zip.cpp', 'launcher/save_sfo.cpp', 'launcher/save_ps3.cpp', 'launcher/save_ps3_layout.cpp', 'tests/save_page_tests.cpp', 'tests/save_editor_tests.cpp', 'launcher/editor_inventory.cpp', 'launcher/inventory_data.cpp', 'launcher/inventory_model.cpp', 'launcher/item_catalog.cpp', 'tests/inventory_editor_tests.cpp',
-           'launcher/host.cpp', 'launcher/updater/update_ui.cpp', 'tests/launcher_tests.cpp')
+           'launcher/host.cpp', 'launcher/launcher_input.cpp', 'launcher/updater/update_ui.cpp', 'tests/launcher_tests.cpp')
 $compile = @()
 if (-not $BuildDir -or -not (Test-Path -LiteralPath (Join-Path $BuildDir 'build.ninja'))) {
     Fail $warnings 'no configured build directory: pass -BuildDir (tools\test.ps1 does)'
@@ -240,13 +256,9 @@ if ($SkipLinux) {
 } elseif (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
     Skip $linux 'WSL is not installed'
 } else {
-    $distro = $null
-    foreach ($name in @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })) {
-        & wsl.exe -d $name --exec bash -c 'command -v g++ >/dev/null' 2>$null
-        if ($LASTEXITCODE -eq 0) { $distro = $name; break }
-    }
+    $distro = Find-LinuxDistro
     if (-not $distro) {
-        Skip $linux 'no WSL distribution has g++'
+        Skip $linux 'the WSL distribution UbuntuBuild is not registered'
     } else {
         $wslRoot = (& wsl.exe -d $distro --exec wslpath -u $root | Select-Object -First 1).Trim()
         $lines = @(& wsl.exe -d $distro --exec bash "$wslRoot/tools/test-linux-launcher.sh" $wslRoot 2>&1 | ForEach-Object { "$_" })

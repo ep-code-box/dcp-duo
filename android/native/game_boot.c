@@ -7,6 +7,7 @@
 
 #include "boot_tables.h"
 #include "boss_battle_record.h"
+#include "dcp_adpf.h"
 #include "dcp_android_log.h"
 #include "game_patches_android.h"
 #include "guest_cpu.h"
@@ -368,12 +369,18 @@ static void *heartbeat_main(void *arg) {
             dcpgpu_present_counts(&counts);
             DcpGpuDiagCounters gpu_c;
             dcpgpu_diag_counters(&gpu_c);
+            char non_black[64];
+            if (gpu_c.pixel_diag_enabled) {
+                snprintf(non_black, sizeof(non_black), "(guest %" PRIu64 ", final %" PRIu64 ")",
+                         gpu_c.guest_non_black_samples, gpu_c.final_non_black_samples);
+            } else {
+                snprintf(non_black, sizeof(non_black), "off (pixel diagnostics disabled)");
+            }
             dcp_log("game boot heartbeat: video: %" PRIu64 " guest flips taken, %" PRIu64 " presented, %" PRIu64
                     " repeats | draws=%" PRIu64 " shaders=%" PRIu64 " pipes=%" PRIu64 " tex=%" PRIu64 " bc=%" PRIu64
-                    " non_black=(guest %" PRIu64 ", final %" PRIu64 ")",
+                    " non_black=%s",
                     counts.flips, counts.shown, counts.repeats, gpu_c.draw_calls, gpu_c.shaders_translated,
-                    gpu_c.pipelines_created, gpu_c.texture_uploads, gpu_c.bc_uploads,
-                    gpu_c.guest_non_black_samples, gpu_c.final_non_black_samples);
+                    gpu_c.pipelines_created, gpu_c.texture_uploads, gpu_c.bc_uploads, non_black);
         }
 #endif
 
@@ -483,10 +490,35 @@ static void note_pixel_diagnostics(const char *key, const char *value, void *use
     if (strcmp(key, "pixel_diagnostics") == 0) *(int *)user = value[0] == '1';
 }
 
-/* Android apps get no user environment, so the desktop's variable is requested by an explicit dcp.ini line. */
+/* Android apps get no user environment, so the desktop's variable is requested by a dcp.ini line or, for one start,
+ * by the launcher's GPU Driver section. */
 static int pixel_diagnostics_requested(const char *settings_file) {
     int requested = 0;
     dcp_ini_visit(settings_file, note_pixel_diagnostics, &requested);
+    return requested;
+}
+
+static void note_quad_list_route(const char *key, const char *value, void *user) {
+    if (strcmp(key, "quad_list_route") != 0) return;
+    const char **route = user;
+    *route = strcmp(value, "geometry") == 0 ? "geometry" : strcmp(value, "triangles") == 0 ? "triangles" : NULL;
+}
+
+/* The desktop's DCP_QUAD_LIST_ROUTE: an experimental Vulkan route for quad lists, tessellation unless dcp.ini names
+ * geometry or triangles. */
+static const char *requested_quad_list_route(const char *settings_file) {
+    const char *route = NULL;
+    dcp_ini_visit(settings_file, note_quad_list_route, &route);
+    return route;
+}
+
+static void note_performance_hints(const char *key, const char *value, void *user) {
+    if (strcmp(key, "android_performance_hints") == 0) *(int *)user = value[0] == '1';
+}
+
+static int performance_hints_requested(const char *settings_file) {
+    int requested = 0;
+    dcp_ini_visit(settings_file, note_performance_hints, &requested);
     return requested;
 }
 
@@ -519,9 +551,11 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
     static char settings[4300];
     snprintf(settings, sizeof(settings), "%s/dcp.ini", user_dir);
     const char *log_file = dcp_log_path();
-    if (pixel_diagnostics_requested(settings) && log_file && log_file[0]) {
+    const int once = dcp_vulkan_driver_take_diagnostics_request();
+    if ((once || pixel_diagnostics_requested(settings)) && log_file && log_file[0]) {
         setenv("DCP_PIXEL_DIAG", "1", 1);
-        say(o, "pixel diagnostics: on (pixel_diagnostics = 1 in dcp.ini); samples stall the GPU and write PNGs\n");
+        say(o, "pixel diagnostics: on (%s); samples stall the GPU and write PNGs\n",
+            once ? "requested for this start" : "pixel_diagnostics = 1 in dcp.ini");
         const char *slash = strrchr(log_file, '/');
         if (slash && slash > log_file) {
             char diag_dir[4300];
@@ -534,6 +568,15 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
             }
         }
     }
+    const char *quad_list_route = requested_quad_list_route(settings);
+    if (quad_list_route) {
+        setenv("DCP_QUAD_LIST_ROUTE", quad_list_route, 1);
+        say(o, "quad lists: %s route (quad_list_route = %s in dcp.ini, experimental)\n", quad_list_route,
+            quad_list_route);
+    } else {
+        unsetenv("DCP_QUAD_LIST_ROUTE");
+    }
+    dcp_adpf_configure(performance_hints_requested(settings));
     const DcpGpuConfig config = {"Dragon's Crown Pro", active->title_id, user_dir, settings, sdk_version, 0, 1920, 1080,
                                  features, 0};
     dcpgpu_register_kernel();
@@ -555,9 +598,28 @@ static int start_video_core(const DcpActiveGame *active, const char *user_dir, u
 }
 #endif
 
+#ifdef DCP_ANDROID_GPU
+/* "Vulkan, <driver name> (<family>)" from dcp_vulkan_driver_identity, or the system driver. */
+static const char *graphics_label(char *out, size_t cap) {
+    char identity[1024] = "";
+    dcp_vulkan_driver_identity(identity, sizeof(identity));
+    char family[32] = "", name[160] = "";
+    const char *at = strstr(identity, "driver_family=");
+    if (at) sscanf(at + 14, "%31[^\n]", family);
+    at = strstr(identity, "driver_name=");
+    if (at) sscanf(at + 12, "%159[^\n]", name);
+    if (!family[0] || !strcmp(family, "system")) snprintf(out, cap, "Vulkan, system driver");
+    else snprintf(out, cap, "Vulkan, %s (%s)", name, family);
+    return out;
+}
+#endif
+
 /* One block a tester can compare between builds: what this boot runs and what Android still lacks against desktop. */
 static void say_startup_summary(Out *o, const DcpActiveGame *active, const DcpAndroidPatchPlan *plan,
                                 const DcpAndroidPatchResult *patches) {
+#ifdef DCP_ANDROID_GPU
+    char graphics[224];
+#endif
     char text[2600];
     snprintf(text, sizeof(text),
              "startup summary:\n"
@@ -583,7 +645,7 @@ static void say_startup_summary(Out *o, const DcpActiveGame *active, const DcpAn
 #endif
              touch_absolute_ready() ? "on" : "off (PS4 Touchpad)", active->savedata_dir,
 #ifdef DCP_ANDROID_GPU
-             dcp_vulkan_driver_is_turnip() ? "Vulkan, bundled Turnip" : "Vulkan, system driver",
+             graphics_label(graphics, sizeof(graphics)),
 #else
              "none (package without the video core)",
 #endif
@@ -672,7 +734,12 @@ static void *cancel_after_save(void *arg) {
 
 int dcp_game_save_busy(void) { return runtime_savedata_busy(); }
 
-int dcp_game_background_blocked(void) { return runtime_online_active() || runtime_savedata_busy(); }
+int dcp_game_background_blocked(void) {
+#ifdef DCP_ANDROID_GPU
+    if (runtime_online_active()) return 1;
+#endif
+    return runtime_savedata_busy();
+}
 
 /* Android's Exit Game: the stop a cancel makes, after any save in progress, instead of the desktop's process exit, so
  * the game screen returns to the launcher. */
@@ -726,7 +793,8 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     const DcpGameState state = dcp_game_check(game_dir, check, sizeof(check));
     say(o, "%s", check);
     if (state != DCP_GAME_TARGET && state != DCP_GAME_OTHER_BUILD) {
-        say(o, "STOP: no valid supported build is installed\n");
+        say(o, state == DCP_GAME_STORAGE_UNAVAILABLE ? "STOP: game storage unavailable\n"
+                                                     : "STOP: no valid supported build is installed\n");
         g_boot.active = 0;
         return -1;
     }
@@ -1093,7 +1161,9 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
 
         const uint64_t entry_args[2] = {(uint64_t)(uintptr_t)params, (uint64_t)exit_veneer};
         uint64_t entry_ret = 0;
+        dcp_adpf_register_current_thread(DCP_ADPF_TICK);
         ok = run_guest_call((uintptr_t)(image + b.entry), entry_args, 2, stack_top, &entry_ret);
+        dcp_adpf_unregister_current_thread();
         if (ok && g_boot.stop_kind == STOP_NONE) {
             record_stop_common(STOP_RETURNED, "game entry point returned unexpectedly", (int)entry_ret);
         }
@@ -1101,6 +1171,9 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
 
     heartbeat_stop(&hb);
     const size_t stuck = drain_guest_threads();
+    char hints[320];
+    dcp_adpf_describe(hints, sizeof(hints));
+    dcp_adpf_shutdown();
     runtime_set_stop_handler(NULL);
     runtime_thread_set_fault_handler(NULL);
     if (!stuck) runtime_set_cancel_flag(NULL); /* armed while a thread of this boot can still wait */
@@ -1123,6 +1196,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     say(o, "filesystem: %zu opened, %zu reads (%.2f MiB), %zu not found\n", f_opens, f_reads,
         (double)f_bytes / (double)(1u << 20), f_missing);
     say(o, "last successful milestone: %s (%.1f s ago; total %.1f s)\n", g_boot.last_milestone, since_s, total_s);
+    say(o, "%s\n", hints);
 
     switch (g_boot.stop_kind) {
     case STOP_MISSING_IMPORT: {

@@ -11,7 +11,9 @@ becomes a CPU ally). Play between PCs on different Internet connections (NAT tra
 
 ## Playing online
 
-1. In the launcher's **Online** page, turn **Online play** On. The rest of the page appears only then.
+1. In the launcher's **Online** page, on the **Settings** tab, turn **Online play** On. The other settings and the
+   Friends and Lobby tabs work only then; until it is On they show a yellow card whose **Go to Online** button opens
+   Settings.
 2. Choose your **Online name**: what other players see (up to 16 letters, digits, `-` or `_`; `Player` until you change
    it). Changing it later keeps your friend code and your friends.
 3. Share **Your friend code** (`XXXX-XXXX`, **Copy** puts it on the clipboard) with the players you want to meet.
@@ -19,8 +21,10 @@ becomes a CPU ally). Play between PCs on different Internet connections (NAT tra
    card at the top of the page, and the Online entry in the sidebar shows how many are waiting; **Accept** or
    **Decline** it there. The list updates by itself and shows each friend's Online name and whether they are online:
    Online while their launcher or game is connected, "Online, in a room" while they are in a game room. Under the
-   name, an online friend also shows the platform and port version their own client reported
-   (`Online · Windows · v0.9.0`), and **Incompatible** when their room uses another online protocol.
+   name, an online friend also shows the client project, platform and version their own client reported
+   (`Online · Windows · v0.9.0` from a lobby that does not list clients; `Online · OpenCrown · Linux · v1.4.0` or
+   `Online · Dragon's Crown Pro PC · Windows · v2.1.0` from one that does), and **Incompatible** when their room uses
+   another online protocol. Everything there is self-reported by the friend's client and never verified.
 5. **Connection test** > **Run test**. PLAY waits for one finished test while Online play is On, whatever its result;
    until then the section is outlined in gold with **Connection test required** and a gold Run test button, and pressing
    PLAY opens the Online page at it;
@@ -435,7 +439,8 @@ preview.
   core count, total RAM (stored as a range such as 6-8 GB), the GPU hardware name when the kernel exposes it, the display
   size and refresh rate. The Vulkan device name, the driver that ran (Turnip or the system driver) and the one selected
   (Auto, Turnip, System), the driver and Vulkan versions, the compatibility profile and the internal render size, all from
-  the run's own Vulkan start (a previous run's driver is never reused). The game's title ID and update, the app version,
+  the run's own Vulkan start (a previous run's driver is never reused). A PanVK run reports no driver, and a choice of
+  PanVK, Turnip faux123 or an imported driver is not reported; Turnip Legacy counts as Turnip. The game's title ID and update, the app version,
   the build fingerprint and the FEXCore commit. For the run: how it ended (normal, closed by the player, native crash with
   its signal, Java crash, ANR, freeze, graphics start failure, low memory, ended by the system, unknown), its length and
   time on screen, frames shown, a 14-bucket frame-time histogram (never individual frames), stalls over 15 s, memory
@@ -456,8 +461,16 @@ preview.
   country.
 - A session is a sign-in of the launcher or the game to the online service that has no counted sign-in of the same
   account in the previous 10 minutes, so a quick reconnect is not counted again and sessions are not a number of players.
-  The only count of players is the total number of registered accounts, read from the account table; there is no
-  per-day or per-player count.
+  The only count of players is the total number of registered accounts, read from the account table, and the Shared
+  Online count below; there is no other per-day or per-player count.
+- Shared Online: each sign-in's client project (this port, OpenCrown, another client or an unidentified one, from the `client`
+  the program reports about itself) is counted per day with its platform and version, as above. So the dashboard can tell
+  how many different accounts each project had, the service keeps one row per day, project and account in which the account
+  is replaced by a salted digest (the salt is secret and never leaves the service), kept 90 days and then deleted; it holds
+  no name, address, room or time of day, and the dashboard shows only the totals. Rooms of two or more players are counted
+  by which projects and platforms sat in them, which project hosted and joined, how long mixed rooms lasted and whether
+  they used the relay, never by room, player or code. Relay frames and lobby messages are counted per project in memory
+  and written as one total each every 15 minutes.
 - The one exception is Early Story Online. The online service keeps, for each account that hosted or joined an Early Story
   Online room, its online name, its account id, how many such rooms it took part in as host and as guest, and when it last
   did. It exists so the maintainer can see who uses the feature; it holds no address, endpoint, room or join code, only the
@@ -507,9 +520,13 @@ observer described below.
   Friend Code, account, address, room, session, installation or machine identifier, level, equipment, progress or
   free text is stored with them, and there is no per-player, per-account or per-room history or event log.
 - How it is limited: the request passes the same sign-in and limits as every lobby request, then has its own budget per
-  lobby, per account and per address, separate from creating and joining rooms; an identical repeat from the same
-  connection is not counted twice. A client that reconnects can be counted twice for one party, which is accepted
-  rather than keeping an identifier to prevent it.
+  lobby, per account and per address, separate from creating and joining rooms. A party has at most as many classes as
+  the room has seats and as it holds members. The room keeps a salted digest of the last party counted in it (gone with
+  the room), so the same party is counted once per room, also after the host reconnects or resumes.
+- Which client sent it: any client may report, under the same rules (Third-party clients). Each counted party also adds
+  one to the sender's project (`dragon`, `opencrown`, `other`, `unknown`) and to the room's class (only this port's
+  clients, only OpenCrown, mixed, other), both from the lobby's own records of the room's members, never from the
+  request.
 - The transport is the authenticated lobby connection, so the service sees the connection's account and address while
   it handles the request, as it does for every request; the statistics it retains are aggregate counts without them.
   Only the maintainer can see the counts, on the private dashboard ("Characters & parties").
@@ -604,7 +621,7 @@ use `boss.report`. Combat uses the same account and persistent delivery code wit
 
 **Taking part.**
 
-- *Online Play* plus *Leaderboard Participation* (Online page, right under Online play, On by default) and the
+- *Online Play* plus *Leaderboard Participation* (Online page, Settings tab, under Online play, On by default) and the
   Leaderboards notice confirmed once (`leaderboards_notice = 3`; version 2 added stages, level, classes and the trophy
   collection, version 3 the characters' names, classes and levels and Gold Held, so a player who confirmed an earlier
   version is asked again).
@@ -871,9 +888,15 @@ A cheat marks only what gained from it, when it changed a value: the character o
 the unit belongs to (Infinite Health, Mana, Lives, Arrows, Skill Uses, Durability, Movement Speed, Add Skill Points, Level
 Up, the F10 health refill), the shared scope for gold (Infinite Gold, Add Gold), and the characters of this PC's human
 seats for party-wide effects (damage and experience multipliers, one-hit kills, skill point protection and budget). An AI
-ally's or an enemy's gain (Infinite Ally Health and Mana) marks no save; it still ends the session's eligibility. When the
-character cannot be resolved the shared scope is marked unresolved, and every character of that save without marks of its
-own reads Unknown Character Integrity. When the game identity names several characters of the save (a copied DATA slot),
+ally's or an enemy's gain (Infinite Ally Health and Mana) marks no save; it still ends the session's eligibility. A cheat
+whose character is not in the saved file yet (a new character, or a save being written) is kept under that character's game
+identity, and becomes its own once the game saves it; no other character is touched. When the game cannot tell which
+character gained, the shared scope is marked unresolved, and every character of that save without marks of its own reads
+Unknown Character Integrity until the game next writes that save; from then on the mark is kept on each character the save
+held, and characters created later are not reached by it. An unresolved mark left by an earlier version is narrowed the same
+way the first time the launcher or the game reads every save with their character IDs; when the save or the IDs cannot be
+read, it stays on the whole save. A copy of a character the mark may have reached reads Unknown too. These characters stay
+Unknown: the mark does not say which of them gained, so none is proven clean, and none is counted as a cheat. When the game identity names several characters of the save (a copied DATA slot),
 only those characters are marked unresolved and read unknown; the save keeps the cheat, and the file becomes version 3.
 A character with no marks whose game identity another character of the same save shares, and that character has marks,
 reads unknown too: the two cannot be told apart. Unknown is kept for these, for an integrity file that cannot be read or
@@ -895,7 +918,8 @@ the save-wide mark is kept, so every character of that container reads unknown r
 on a character, left by an earlier build's migration, is history and makes no character unclean. Save backups are not
 used as evidence: they are taken before Editor Applies, imports,
 restores and on request, so a difference between two mixes play, imports and edits, and backups can be deleted.
-The file stays version 1 until a scoped mark exists, and version 2 until a character is marked unresolved, since older builds read a newer version as unknown. The launcher and every
+The file stays version 1 until a scoped mark exists, version 2 until a character is marked unresolved, and version 3 while
+no unresolved mark waits for the game's save (version 4), since older builds read a newer version as unknown. The launcher and every
 game process hold an OS lock on `online_integrity.dat.lock` while they read, mark and write the file, so no writer
 replaces marks it did not read; the OS drops the lock with a process that dies. An Editor Apply that fails takes back only
 the bits it added, never marks written meanwhile.
@@ -915,3 +939,248 @@ New looks and stat overrides store the persistent ID of their owner. The runtime
 or override when it can identify the owner. If the running game presents the same native ID for several characters in
 one save, it uses the native appearance and stats until the owner can be told apart. Legacy entries remain stored and
 are only used while their original binding still matches.
+
+## Third-party clients
+
+Other programs may use this lobby and play with this port's players, as long as they speak the protocol below and behave
+like a good neighbour. This section says what such a client sends, what it leaves alone and how the wire looks. The code is
+the reference: `server/lobby/src/lobby.js` and `relay.js` for the lobby, `src/net/peer_socket.cpp` for the peer transport,
+`src/net/relay_frame.cpp` for relay frames. Contributed by Nezara (OpenCrown) in PR #112 and adapted here.
+
+### Signing in
+
+Send one `hello` per connection:
+
+| Field | What to send |
+|---|---|
+| `proto` | `1` |
+| `game` | `DragonsCrownPro` to share rooms with this port's players. Rooms are only found and joined within one `game` value, so another value gives a separate room pool (friends still work across). |
+| `account`, `secret` | A 64-bit account id as a decimal string and 64 lower-case hex characters, made once per install and kept. Use a secret made for this lobby, not one used elsewhere. |
+| `name` | 1 to 16 letters, digits, `-` or `_`, like the launcher's Online name. |
+| `online_protocol` | `1` (`src/net/online_version.h`). Rooms of another value are not offered and cannot be joined. |
+| `client` | Your client's name, for example `OpenCrown`: 1 to 16 letters, digits, spaces, dots, underscores or dashes, starting with a letter or digit. This port sends `DCP-PC`; its builds before the field send none. Anything else, or a value that is not text, is kept as none; it never refuses the sign-in. |
+| `version`, `platform` | Your own version and platform (below). |
+| Feature flags | Only what you implement: `relay: true` only with a working relay path, and `story_session`, `boss_battle_session`, `appearance`, `combat_room` only with those features. `integrity_flags` only when it is true for your client (see Character integrity). |
+
+Unknown fields are ignored, and so should be unknown fields and events the lobby sends you. A refused `hello` is final for
+that connection: do not retry it in a loop.
+
+**Projects.** The lobby maps `client` to a project with one registry (`PROJECTS` in `server/lobby/src/metrics.js`; the
+launcher's `kClientProjects` in `launcher/online_view.h` mirrors it and a test keeps the two equal). Names are compared
+without case, spaces, dots, underscores or dashes:
+
+| `client` | Project | Shown as |
+|---|---|---|
+| `DCP-PC` | `dragon` | Dragon's Crown Pro PC |
+| `OpenCrown` | `opencrown` | OpenCrown |
+| any other valid name | `other` | Other client |
+| none (every build of this port before the field, and any older client) | `unknown` | not named |
+
+The launcher reads a row with no usable `client` through its version as well, for presentation only: the old Worker
+omits the key and the new one sends `""`, and both read the same. An empty `client` with a strict `X.Y.Z` version (the
+only form any official release of this port has ever reported, 1.7.0 and 2.0.0 included) is shown as Dragon's Crown Pro PC;
+an explicit `OpenCrown` is never one, and an empty `client` with a blank or other-shaped version stays unidentified: a
+neutral icon, no project name, listed under All only. This is never authentication or an integrity proof, and the admin
+dashboard keeps its own historical `unknown` count.
+
+A new project is one registry entry on each side. The project is what the client says about itself: it is shown to
+players and counted on the dashboard, and it never grants, refuses or skips anything.
+
+**Version and platform.** What other players see is normalised by the lobby; nothing is invented:
+- `dragon` and `unknown`: `MAJOR.MINOR.PATCH` only (`2.1.0`). Anything else is shown empty with
+  `version_unrecognized: true`, which the launcher reads as **Unrecognized version**. The one exception is an `unknown`
+  client on Nintendo Switch, which may also report `MAJOR.MINOR` (`18.4`).
+- `opencrown` and `other`: an optional `v`, then 2 to 4 dotted numbers and an optional pre-release of up to three
+  dot-separated parts (`1.4`, `v1.4`, `1.4.0`, `1.9.6-beta`, `v1.9.6-beta`); a leading `<client> `, `OpenCrown ` or `OC `
+  is dropped, so OpenCrown's `OpenCrown 1.4` reads `1.4`. The `v` is never kept: the launcher adds one, once.
+- `platform`: `Windows`, `Linux`, `Steam Deck`, `Android` or `Nintendo Switch`, accepted in any case and with `win32`,
+  `win64`, `steamdeck`, `steam_deck` or `steam-deck` style spellings (`nsw` and `switch` also read as Nintendo Switch).
+  Anything else is shown empty (**Unknown platform**). Statistics that keep a fixed set of platforms count Nintendo Switch
+  as `Other`.
+
+**Nintendo Switch port (`NX_` names).** A third-party Nintendo Switch port of this project (PS4NX) puts `NX_` before the
+player's name and, when its player chooses this lobby, signs in with `platform` `NSW`, a `MAJOR.MINOR` version and no
+`client`. It is shown as `v18.4 · Nintendo Switch` with no project name, listed under All only. The name prefix is never
+read: only the fields the client sends are.
+
+**Unrecognized version · Unknown platform.** A Lobby row reads this way only for a client that sent no `client`, a
+version that is not `MAJOR.MINOR.PATCH` and no platform this lobby knows. OpenCrown 1.4 cannot produce such a row: it
+sends `client`, its version is accepted as above, it sends its platform, and it does not publish itself to the Lobby.
+
+### Operations to leave alone
+
+Unless agreed with the maintainers, do not send `incident.*` (bug reports and crash dumps go to this port's tracker),
+`comms.report`, `boss.report`, `device.report` (they feed this port's statistics) or `leaderboards.*` (its boards).
+Nothing in the lobby or in the official clients depends on them, so leaving them out breaks nothing: your rooms are
+simply not counted there. `party.report` is accepted from any client under the contract in Party statistics; it is
+attributed to the sender's project.
+
+### Rate limits
+
+The lobby is shared and runs on a quota. Keep well inside its limits:
+- Keep the connection with a text `ping` every 20 s; after a drop, reconnect at most once a second and give up after about
+  25 s. Send `room.resume` first after a reconnect.
+- Stay far below 20 requests a second per connection, and below one room operation (`room.create/join/leave/search/
+  resume`) a second.
+- The game repeats `SetRoomDataExternal` and `SetRoomDataInternal` every few frames: answer repeats that change nothing
+  locally instead of sending them. A real attribute change more than once a second for long is refused.
+- Send `udp` after binding the game socket and after each reconnect; send `endpoint` only with a real STUN or UPnP result,
+  and only when it changes.
+- A `limit` answer, an unknown op or an oversized frame is a strike; 30 strikes close the connection. Back off on `limit`
+  and honour `retry_ms`.
+- Relay: under 300 frames and 96 KiB a second per connection, nothing while not seated, and stop when `relay.closed` arrives.
+
+### Reserved 'DN' types
+
+Peer datagram types `0x40` to `0x7f` are reserved for third-party extensions and are never assigned by this port. Official
+clients from this version on drop them on receipt before looking at the link: they do not keep a link alive, do not move
+its address and get no answer. Older official clients ignore their content too, but still count one on a connected link
+as traffic of that link (liveness, and its address after 3 s). Use them for traffic only your own clients understand, and never reuse an assigned type
+(1 to 9; type 7 always closes the link).
+
+### Protocol overview
+
+**Lobby envelope.** A WebSocket (`wss`) carrying one JSON object per text frame, at most 32768 characters. A request is
+`{"op": name, "seq": n, ...}` with `seq` from 0 to 2^31-1; its reply is `{"re": n, "code": "ok", ...}` or
+`{"re": n, "code": error, ...}`. An event is `{"ev": name, ...}`; events caused by a request come after its reply. A
+connection gets 3 frames before it must have signed in, so send `hello` first. Binary frames are relay frames (below).
+
+**Requests.** `hello`, `worlds`, `udp`, `room.create`, `room.search`, `room.join`, `room.leave`, `room.resume`,
+`room.set_internal`, `room.set_external`, `room.kick`, `room.appearance`, `chat`, `presence.set`, `friends.list`,
+`friends.requests`, `friends.add`, `friends.accept`, `friends.decline`, `friends.remove`, `lobby.publish`, `lobby.list`,
+`session.integrity`, `party.report`, plus the ones to leave alone above. Rooms come back as a full room (create, join,
+resume: members, attributes, the room `key`) or a brief one (search). Members, search owners, friend rows and Lobby rows
+carry `version`, `platform` and `client` as described under Signing in.
+
+**Events.** `room.member_joined`, `room.member_left`, `room.owner`, `room.internal`, `room.kicked`, `room.appearance`,
+`peer` (a member's address and port, and LAN candidates when both sides share the observed address), `peer.gone`,
+`relay.closed`, `chat`, `friend.online`, `friend.offline`, `friend.request`, `friend.added`, `friend.removed`. Events for a
+member whose connection dropped are held for 30 s (at most 32) and delivered after `room.resume`.
+
+**'DN' peer datagrams.** One UDP socket per game (port 3658 by default). Every datagram starts with 12 bytes, little
+endian: `'D' 'N'`, version `1`, type, the receiver's link tag (u32) and the sender's link tag (u32). Types: 1 HELLO,
+2 HELLO_ACK, 3 DATA, 4 ACK, 5 PING, 6 PONG, 7 CLOSE, 8 PUNCH, 9 COMMS; 0x40 to 0x7f reserved (above). Anything that is not
+HELLO, HELLO_ACK or PUNCH is accepted only on a connected link whose two tags match.
+
+**Handshake.** HELLO and HELLO_ACK are exactly 48 bytes: the header (a HELLO has receiver tag 0), the sender's account
+(u64), the target's account (u64), the sender's link nonce (u32) and the first 16 bytes of HMAC-SHA-256 over bytes 0 to 31,
+keyed with the 16 bytes of the room `key`. A receiver accepts it only for its own account, from an account the lobby
+introduced with `peer`. Either side's valid HELLO or HELLO_ACK connects the link, at the address it came from; every valid
+HELLO is answered with a HELLO_ACK. The caller sends HELLO to every candidate address every 100 ms (250 ms after 3 s), also
+through the relay after 2.5 s, and gives up after 15 s.
+
+**Reliable messages.** DATA carries `seq`, cumulative `ack`, a 32-bit `sack` and a first/last fragment flag byte, then up to
+1150 bytes of payload; messages are up to 0x40000 bytes, delivered whole and in order. ACK is the header plus `ack` and
+`sack`. PING carries 4 bytes that PONG echoes, once a second. A link that hears nothing for 10 s closes. CLOSE has one
+reason byte (0 unspecified, 1 the game closed it, 2 the socket is closing, 3 protocol error) and is sent three times.
+PUNCH is the bare header, sent to open a NAT and ignored. COMMS carries the Comms Wheel (below).
+
+**Relay ('DR' frames).** A client that declared `relay: true` may send a peer datagram through the lobby as one binary
+WebSocket message: 16 bytes, big endian, `'D' 'R'`, version `1`, type `1`, the room token (the first 4 bytes of the room
+`key`), the member id (the destination when sending, the sender when receiving), a sequence number and the payload length
+(1 to 1200), then one whole 'DN' datagram, unchanged. Both members must have declared `relay`.
+
+## Shared Online
+
+One lobby, one Lobby list and one room pool for every client that signs in with `game` `DragonsCrownPro` and online
+protocol 1: this port on Windows, Linux, Steam Deck and Android, OpenCrown 1.4 (Windows, Linux, Steam Deck, Android
+1.9.6) and any other client following Third-party clients. Earlier OpenCrown releases (1.0 to 1.3, Android 1.9.2) use
+their own server and never meet this lobby. Nothing here changes the lobby protocol or the online protocol.
+
+### What players see
+
+- **Lobby** (launcher, Online > Lobby): one list with every listed player, whatever their client. Each row is the
+  project's icon, the Online name and, under it, `Project · vX · Platform`:
+
+  ```
+  [pad]    Aldric
+           Dragon's Crown Pro PC · v2.1.0 · Windows
+  [crown]  Mira
+           OpenCrown · v1.9.6-beta · Android
+  [circle] Tomas
+           Other client · v0.3 · Linux
+  [circle] Old_Hand
+           Unrecognized version · Unknown platform
+  ```
+
+  The icon has the project's name as its tooltip and every project's icon is the same size, so none stands out. The
+  identity always comes from `client`, never from the name. Above the list, when the lobby lists clients, a filter
+  (All, Dragon's Crown Pro, OpenCrown) with the count of each only hides rows; it sends no request.
+  Unidentified and other clients appear under All only. A lobby that does not list clients shows the rows as before, without icon or filter.
+- **Friends**: `Online · OpenCrown · Linux · v1.4.0`, with the project after the presence.
+- **In game** (a room member's player card, System line): `Windows · v2.1.0` for this port and for legacy clients, as
+  before; `OpenCrown · Android` for another project, whose version numbers are not this port's.
+- The icons are embedded in the launcher and never fetched: each project's official icon, drawn in its own colours (this
+  port's `packaging/icons/app-icon.svg` and OpenCrown's `assets/launcher/icons/opencrown.svg`, used with Nezara's permission:
+  `assets/launcher/icons/SOURCES.md`), and the generic avatar for unidentified and other clients. They mark Lobby rows, friends,
+  friend requests and the Lobby filter buttons, and the admin dashboard repeats them as fixed script data. A missing
+  texture falls back to a drawn shape of the same kind.
+
+### Compatibility
+
+Checked against OpenCrown 1.4's source (its `saulob` dialect: hello with `client` `OpenCrown`, `relay: true`, no
+`story_session`, `boss_battle_session`, `appearance`, `combat_room` or integrity flags, and no `lobby.publish`). Nothing
+below was run between the two programs; each class says what the code does.
+
+| Area | Class | Behaviour |
+|---|---|---|
+| Sign-in, Friends, friend requests, presence | Fully interoperable | Same requests and rows; the project shows beside the friend. |
+| Normal rooms: create, search, join, leave, resume, kick, owner change | Fully interoperable | Same lobby operations and game attributes; online protocol 1 on both. |
+| P2P link (DN 1 to 8), Ping display | Fully interoperable | Same handshake, reliable messages, PING/PONG and CLOSE. |
+| Relay fallback | Fully interoperable | Both declare `relay`; same DR frames. |
+| Lobby list | Graceful fallback | OpenCrown players do not publish themselves, so they are not listed; they can still be added by Friend Code. A client that lists the Lobby sees everyone listed. |
+| Comms Wheel (DN 9) | Graceful fallback | Works between this port's players in a mixed room; OpenCrown ignores type 9 and shows nothing. See the contract below. |
+| Custom appearance | Graceful fallback | OpenCrown does not declare `appearance`: it gets no looks and this port draws its players native; OpenCrown draws this port's players native. |
+| Combat room state | Graceful fallback | A member without `combat_room` gets `room.internal` without combat state, as older builds do. |
+| Text chat (`chat`) | Safely unavailable | This port has no chat; a `chat` event from OpenCrown is written to the game log (name and the first 120 characters, already cleaned by the lobby) and never shown. |
+| Early Story Online rooms | Compatible peers only | Needs `story_session`: OpenCrown's join is refused (`incompatible`, `story_session_required`); the rooms are friends and join code only. |
+| Boss Battle Online rooms | Compatible peers only | Needs `boss_battle_session`: left out of normal searches, and a join without it is refused. |
+| Separate Cameras | Safely unavailable | OpenCrown's feature stays off in any room with a peer that does not answer it, so mixed rooms keep the game's shared camera. Not part of this port (see below). |
+| Character integrity, Clean Online Required | Safely unavailable | OpenCrown sends no integrity flags: its characters are Unknown, never Clean (below). |
+| Party statistics (`party.report`) | Fully interoperable | Accepted from any client, attributed to its project (below). |
+| Leaderboards, Boss Battle and Comms statistics, bug reports | Safely unavailable | This port's own services; another client leaves them alone. |
+| Reserved DN types 0x40 to 0x7f | Fully interoperable | Dropped by this port before the link state. |
+| Real two-program sessions on each platform | Not verified | Needs the manual test plan in `server/lobby/README.md`. |
+
+### Comms Wheel in mixed rooms
+
+Type 9 is this port's own message and stays so: the sender sends it on every connected link, twice 120 ms apart; the body
+is 4 bytes, `[1 wire version][slot 0-3][message id 0-7][sequence]`. A receiver accepts only that exact size and those
+ranges, one message every 1.5 s per sender slot, drops repeated sequences and shows the text from its own language table;
+nothing else is read. A client that does not implement it must ignore type 9 (OpenCrown does, keeping only the link's
+liveness), so in a mixed room this port's players still see each other's messages and nobody else is affected. No
+per-peer negotiation is needed: the message is small, bounded and harmless to a receiver that ignores it, and a hello
+capability would add nothing a receiver does not already decide by ignoring it. Another project that wants to show these
+messages implements the same body; one that wants its own messages uses a reserved type. Text chat is not part of it.
+
+### Appearance between projects
+
+Only clients that declare `appearance` exchange looks, so between projects every player is drawn with the game's own
+look, both ways:
+
+| Feature | Between projects |
+|---|---|
+| Native class, colour preset and costume of the game | Shown everywhere (game state) |
+| Editor look: colours, hidden parts, Hide Helmet, Wizard Hood and Fighter Helmet styles, weapon and shield looks | This port only (`appearance`, recipe schema 1); others draw native |
+| Summer Collection costume | This port only; others draw the native costume |
+| Advanced Camera, True Ultrawide | Local view only; never sent |
+| Custom Sprite, Transmogrify | Not part of this port |
+
+A project that wants looks declares `appearance` and implements recipe schema 1 (Custom appearance online); a recipe it
+cannot read must draw native.
+
+### Separate Cameras
+
+OpenCrown's own-camera feature is kept as a reference only, in `contrib/opencrown/separate_camera/` (OpenCrown source,
+GPL-2.0-or-later, not built). On the shared server it stays off: OpenCrown turns it on only when every peer answers its
+agreement message, which this port never does. Adopting it would need, at least: the game sites re-found on every
+supported executable; the agreed wire slot (DN `0x40`) and a hello capability; a host decision that falls back to the
+shared camera for any peer without it; checks with Camera Mode, Camera Zoom, Follow Player, True Ultrawide, Boss Battle and
+Early Story; and tests for three and four players.
+
+### Character integrity of other clients
+
+Integrity is self-reported: each client reports its own characters' marks. A client that sends no `integrity_flags`
+(OpenCrown, legacy builds) is Unknown, never Clean, whatever its `client` says, so under `CLEAN_ONLINE_REQUIRED` it is
+refused from creating and joining rooms like any Unknown client, and the `client` name never lifts that. A client that
+sends flags is trusted for them as this port's own builds are; this is not anti-cheat.

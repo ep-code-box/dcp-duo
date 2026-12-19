@@ -1,8 +1,8 @@
 # Android testing
 
 Status: **the ARM64 package was built and installed on BlueStacks (AND-03), where it crashed during FEXCore
-initialization (see [ANDROID_ARM64.md](ANDROID_ARM64.md#bluestacks-crash-and-03)); no self-test has run on any Android
-backend yet.** The desktop test runners are `tools/test.ps1` (Windows,
+initialization (see [ANDROID_ARM64.md](ANDROID_ARM64.md#bluestacks-crash-and-03)). The self-tests later passed on a
+physical phone ([ANDROID.md](ANDROID.md#summary-of-findings)).** The desktop test runners are `tools/test.ps1` (Windows,
 and Linux through WSL) and `tools/build.sh --test` / `--test-only` (Linux); see [LINUX.md](LINUX.md) ("Verification").
 
 ## Android launcher unit tests (AND-03)
@@ -174,17 +174,34 @@ From the repository, with the phone connected and USB debugging allowed:
 ```
 
 - `adb` is found through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the default SDK folder or `PATH`. A physical USB device
-  is preferred; `-Serial <serial>` picks one of several, `-Emulator` picks an emulator, `-Package <id>` limits the
-  collection to one development package (both are collected by default when installed).
-- Per package: every session log in the app's private `files/logs` folder (listed first, then read one by one through
-  `run-as`; only `dcp_android_NNN.log` names), the app's own logcat lines (`--uid`), crash-buffer entries of the app's
-  processes, system and event lines naming the package, and the system's recorded exits for the package.
+  is preferred; `-Serial <serial>` picks one of several, `-Emulator` picks an emulator.
+- Release (`io.github.dragonscrownpropc`), Debug (`.dev`) and x86-64 (`.dev.x86_64`) packages are detected. One
+  installed package is selected automatically; several are offered as a numbered list with configuration, version, ABI
+  and running processes (Enter collects all). `-Package <id>` names one without asking. The game does not have to be
+  running.
+- Persistent session logs are read from the first of these that has them: `run-as` (Debug packages),
+  `Android/data/<package>/files/logs`, and `Download/DragonsCrownProPC/Logs/<package>/`.
+- Release packages are not debuggable, so the app keeps copies for collection: the newest 10 session logs and the GPU
+  driver records. The copies are updated every few seconds while the app runs and completed after a game or at the next
+  launcher start, so a crash loses at most the last seconds until then. They pass the Bug Report's privacy filter; the
+  private originals are not changed.
+  - The `Android/data` copy is automatic. Some devices may still deny it to adb.
+  - The `Download` copy is off by default: launcher Settings, "Open recovery tools", "Log copy for USB (Download)",
+    then return to the launcher. Other apps that open Downloads can read it. Turning it off removes the copy.
+- A file is counted as recovered only when it was read whole. A refused read is reported as unavailable or failed; what
+  arrived of a broken read is saved as `.partial` and not counted.
+- Exported logs: `Download/dcp-android-diagnostics*.txt` written by "Export diagnostic log" (same recovery tools), only
+  when the file names the selected package. It is the way to get the session logs of an APK built before these copies.
+- Also collected for every package: the app's own logcat lines (`--uid`), crash-buffer entries of its processes,
+  system and event lines naming it, the system's recorded exits and saved crash reports. Diagnostic images are copied
+  from Debug packages only.
 - Output: `build\logs\android\android_NNN\<package>\`, a new numbered folder each time (earlier collections are never
-  overwritten), plus `summary.txt` with the manufacturer, model, Android version and ABIs (no serial number or
-  account), and the size and SHA-256 of every file. Files are UTF-8. The script prints the folder and exits with an
-  error if no session log could be collected.
+  overwritten), plus `summary.txt` with the device, the package's version, configuration and build fingerprint, what
+  was recovered, what was unavailable and why, and the size and SHA-256 of every file. Credential-like values are
+  redacted. The script prints the paths and exits with an error only when no log of the app could be collected.
 - It reads only. It does not clear logcat, install, uninstall, start, stop or restart anything, does not request
-  root, does not read shared storage such as `Download`, and uploads nothing.
+  root, reads nothing in `Download` except the log copy and the exports above, and uploads nothing.
+- Logcat is a ring buffer: collect soon after a problem.
 - **Archive (AND-06).** After `summary.txt` is written, the collection is also packed into
   `build\logs\android\android_NNN.zip` next to its folder, and the script prints `Archive: <path>`. A number whose
   folder or archive already exists is skipped, and an existing archive is never replaced.
@@ -454,6 +471,13 @@ Needs a `-Fex -Gpu` APK, an imported game and "Boot game".
    then reset it.
 6. While holding the stick, open the menu or press Home: nothing stays pressed afterwards.
 7. Android Back opens the menu instead of stopping the game; Exit Game asks first.
+8. Show Settings Button (game menu): turn it Off. The button at the top disappears at once and a tap there acts on the
+   game's touch surface. Android Back (gesture or button) opens the menu; turn it On again there. Turn it Off, close the
+   game, open the launcher's **Controls** page, check it shows Off, turn it On, start the game: the button is back.
+9. With the gestures navigation mode, no white bar stays over the picture; swipe from the bottom edge and the navigation
+   handle shows for a moment, then hides. Repeat after opening and closing the menu, rotating the phone, Home and back
+   to the app, and connecting or disconnecting a gamepad. If a bar stays, export the log: it names the navigation mode
+   and says `the system bars stayed visible`.
 
 A black screen is a rendering problem: the controls draw independently of it and do not fix it. Report it separately
 with the exported log.
@@ -496,7 +520,8 @@ Needs the Worker with `device.report` deployed (server/lobby/README.md). Nothing
    launcher's session log has no `device diagnostics:` line.
 2. Turn it On, play a few minutes, exit with Exit Game: the launcher's session log shows `device diagnostics: report of
    ... queued (normal)` and `files/telemetry/pending/` is empty again once the report was sent.
-3. On `/admin`, the Android Devices section counts the run with the phone's model, GPU, driver (Turnip or System) and an
+3. On `/admin`, the Android Devices section counts the run with the phone's model, GPU, driver (Turnip or System; a PanVK
+   run reports none) and an
    average FPS once the group has 5 runs.
 4. Force a crash or a force stop from recent apps, start the app again: the recovered run is reported once
    (`native_crash` or `user_closed`), never twice.
@@ -532,6 +557,100 @@ Nothing here has been run on a device yet.
 4. Switch the launcher language to PT-BR: title, text and buttons are translated.
 5. Saves page: Import PS4 save and Import PS3 save open the same dialog ("SAVE0.DAT or ZIP archive...", "Folder containing
    SAVE0.DAT...").
+
+## Build script regressions
+
+`tests\android\android_package_tests.ps1 <empty directory>` covers, without building: the FEX patch marker absent, empty,
+with one and with two lines under StrictMode; no script counting an `if`-assigned array; and `Invoke-BoundedProcess`
+(argument quoting, both output streams, exit code, timeout, stopping only its own process tree, a pipe left open by a
+child). Run it in both `powershell.exe` and `pwsh.exe`. It starts only hidden command-line processes. With the pinned
+NDK installed it also compiles a two-file video core fixture.
+
+## GPU driver tests (2.1.0)
+
+Automated state:
+
+- `tests/android/android_package_tests.ps1` (the package validator, including the driver catalog, hashes, ELF, page
+  size, Mali models, minimum API and APK asset rules, and static checks of the GPU Driver section, the Play shortcut and
+  the launcher's orientation and scale): 341 static checks passed before the phone layout; not run since.
+- `tests/android/android_logs_tests.ps1` (log collection with zero, one and several diagnostic images): 80 checks passed
+  in PowerShell 7 and Windows PowerShell 5.1.
+- A debug APK with the six drivers was built, and the build validated its driver hashes, licenses, dependencies,
+  alignment and signature.
+- The launcher, pipeline cache, Vulkan compatibility and link closure tests passed.
+- C++ host-model tests (`tests/android_host_model_tests.cpp`: driver choice, GPU model fit, Android API, page size,
+  Turnip Legacy fallback on Android 14+, per-driver cache folders for the three Turnips, the three PanVK builds, versions,
+  imported drivers and the fallback), `tests/pipeline_cache_tests.cpp`, `tests/vulkan_compat_tests.cpp` (probe and
+  renderer name the same loaded driver) and Java tests (`tests/android/DriverStoreTests.java`,
+  `AndroidDiagnosticsTests.java`, including the states of a bundled driver: not yet extracted, extracted, missing from
+  the APK, interrupted extraction, corrupted, incompatible and blocked after a failure): part of `tools/test.ps1` (its
+  default focused run) and `tools/build.sh --test`. **The tests added for the GPU Driver section and the phone layout
+  (`dcp-launcher-tests`, group `launcher-mobile-ui`: portrait and landscape, bottom navigation, popup closing, driver
+  actions, short names and Dear ImGui scope errors) have not been compiled or run.**
+- On hardware, one Realme 10 has run four of the choices
+  ([results](ANDROID_VULKAN.md#driver-results-on-the-realme-10)); only PanVK Faux123 2.0.0 drew the game correctly. The
+  Turnip drivers have not been run on a device.
+
+Manual checks of the section itself, by touch, controller and keyboard: GPU Driver is first on Display; the "i" button
+opens and closes its topics; Play's **Change** opens the section with the list focused; importing a second version of a
+bundled driver lists both and offers the new one.
+
+For a broken or black picture on the Realme 10: choose the driver, then **i** → **Last game start** → **Capture next start**, press
+PLAY once, close the game and run `.\tools\android-logs.ps1`. Do it for System Driver, PanVK JimVulkan and, to compare,
+PanVK Faux123. Collection `android_027` (build 686) had no samples. To separate the renderer's Vulkan 1.1 path from the
+vendor driver, also run PanVK Faux123 once with `renderer = vulkan11` in `user/dcp.ini`
+([comparing profiles](ANDROID_VULKAN.md#driver-results-on-the-realme-10)).
+
+Manual checks for ANDROID-MALI-COMPATIBILITY-A9E4C7 on the Realme 10 (Android 14), none run yet:
+
+1. With **Automatic**, the Play line and the log name PanVK faux123 universal 2.0.0 (`recommended for this device`), and
+   the picture is correct.
+2. Choose PanVK Kbase and press PLAY: the start stops with status 23; back in the launcher, **A GPU driver failed at an
+   earlier start** names Kbase, the next start uses the System Driver, the choice still shows PanVK Kbase, and **Retry**
+   tries it again.
+3. Close a running game from the recent apps: no driver is marked as failed.
+4. Under **i** → **Last game start**, **Correct** and **Problem** mark the last driver; the mark survives the next first
+   frame.
+5. Mark PanVK Faux123 as **Problem**: Automatic then uses the System Driver; removing the mark restores Faux123.
+
+Manual checks still to do, on Adreno with Android 14 or newer and with Android 11 to 13, and on a Mali phone:
+
+1. Automatic picks Turnip, Turnip Legacy or the system driver as in
+   [ANDROID_VULKAN.md](ANDROID_VULKAN.md#choosing-a-driver), and the About page names the driver that answered.
+2. Each other bundled driver starts, or stops with its reason.
+3. A failing driver recovers at the next start, keeps the choice, and **Retry** tries it again.
+4. An imported package installs, is chosen and is removed. Importing the same file again keeps one entry, the choice,
+   its picture mark and any recorded failure.
+5. The **Drivers** list shows Declared, Compatibility unknown (before the first start and for unlisted models) and
+   Incompatible with its reason; after a start on a Mali phone the Mali model is read and the PanVK states change.
+6. Switching between two drivers and back creates one `user/cache/<serial>…-drv-…` folder per driver, and a second start
+   with the same driver compiles no shaders it compiled before.
+
+## Phone layout test (2.1.0)
+
+Nothing here has been run on a device yet. On the Realme 10, and once on a handheld or tablet held sideways:
+
+1. Upright: bottom bar **Home**, **Play**, **Settings**, **More**, with **Save** and **PLAY** above it. Every page is
+   reachable, nothing is cut off or needs sideways scrolling, and text and buttons are comfortable to read and hit.
+2. Turn the phone on several pages and with a popup open: the page, the choices and unsaved settings stay, and the
+   launcher does not restart. PLAY starts the game in landscape; leaving the game returns to the launcher upright.
+3. Raise the system font size to its largest: the launcher text grows and stays usable.
+4. Open the **i** popup, scroll to the end: the close button and title stay. Close with the button, a tap outside,
+   Back, gamepad B and Escape; the launcher stays open and nothing behind the popup is activated.
+5. Open every topic and driver in the **i** popup: no red Dear ImGui message.
+6. Import a driver with a long name: **Driver imported** shows a short name with **Use this driver** and **Close**;
+   the dropdown shows the short name and the details the full one.
+7. Play → **Change** opens **GPU Driver** on Display.
+8. Start the launcher several times and return from the game: **GPU Driver** always ends on the driver list or on
+   **The installed drivers could not be listed** with **Retry**, never staying on **Reading the installed drivers...**.
+9. The pink heart at the top right opens GitHub Sponsors on every page, upright and sideways, and covers no title or
+   version. There is no Sponsor button in the footer.
+10. **PLAY** text is centred on Home and on both footers.
+11. Online: the tabs are right under the title; Settings starts with Character Integrity; switches show **Off** first;
+    Friends and Lobby scroll with the page, with no list scrolling inside it and nothing overlapping the lobby heading.
+    With Online play Off, Friends, Lobby and Home's ONLINE LOBBY show the yellow card, and **Go to Online** opens
+    Settings at the Online play switch.
+12. Home and About never scroll sideways; About's sections open and close.
 
 ## Test device
 

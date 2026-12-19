@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "common/elf_info.h"
+#include "dcp_milestone.h"
 #include "dcp_present.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -41,6 +42,14 @@ u64 NsSince(Clock::time_point start) {
 /// The auxiliary shaders are written as SPIR-V 1.5; the Vulkan 1.1 profile takes them as 1.4.
 u32 AuxSpirvVersion(const Shader::Profile& profile) {
     return std::min<u32>(profile.supported_spirv, 0x00010500);
+}
+
+vk::PrimitiveTopology PipelineTopology(const GraphicsPipelineKey& key) {
+    if (key.quad_list_triangles) {
+        return vk::PrimitiveTopology::eTriangleList;
+    }
+    return key.quad_list_geometry ? vk::PrimitiveTopology::eLineListWithAdjacency
+                                  : LiverpoolToVK::PrimitiveType(key.prim_type);
 }
 
 std::string DescribeKey(const GraphicsPipelineKey& key, std::span<const vk::Format> color_formats,
@@ -127,14 +136,15 @@ GraphicsPipeline::GraphicsPipeline(
         .pVertexAttributeDescriptions = sdata.vertex_attributes.data(),
     };
 
-    const auto topology = LiverpoolToVK::PrimitiveType(key.prim_type);
+    const auto topology = PipelineTopology(key);
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
         .topology = topology,
         .primitiveRestartEnable = !eds2 && bool(key.static_state.primitive_restart_enable),
     };
 
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
+    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList &&
+                              !key.quad_list_geometry && !key.quad_list_triangles;
     const vk::PipelineTessellationStateCreateInfo tessellation_state = {
         .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
     };
@@ -249,6 +259,19 @@ GraphicsPipeline::GraphicsPipeline(
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eGeometry,
             .module = modules[stage],
+            .pName = "main",
+        });
+    } else if (key.quad_list_geometry) {
+        if (!preloading) {
+            const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
+            sdata.geometry = Shader::Backend::SPIRV::EmitQuadListGeometryShader(
+                fs_info, key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last,
+                AuxSpirvVersion(profile));
+        }
+        mask_geometry_module = CompileSPV(sdata.geometry, instance.GetDevice());
+        shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eGeometry,
+            .module = mask_geometry_module,
             .pName = "main",
         });
     }
@@ -540,7 +563,9 @@ GraphicsPipeline::GraphicsPipeline(
                                                  vk::to_string(clean_result))};
     };
     const auto driver_started = Clock::now();
+    DCP_GPU_MILESTONE("first graphics pipeline sent to the driver");
     pipeline = create(pipeline_info, "");
+    DCP_GPU_MILESTONE("first graphics pipeline created");
     SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
 
     if (needs_square_pass) {
@@ -649,7 +674,8 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
     const vk::Device device = instance.GetDevice();
     const auto state_route = GpuCompat::ChoosePipelineState(instance.GetGpuCapabilities());
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
+    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList &&
+                              !key.quad_list_geometry && !key.quad_list_triangles;
 
     const bool eds1 = instance.IsExtendedDynamicStateSupported();
     const bool eds2 = instance.IsExtendedDynamicState2Supported();
@@ -667,7 +693,7 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
         .pVertexAttributeDescriptions = mask_vertex_attributes.data(),
     };
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
-        .topology = LiverpoolToVK::PrimitiveType(key.prim_type),
+        .topology = PipelineTopology(key),
         .primitiveRestartEnable = !eds2 && bool(key.static_state.primitive_restart_enable),
     };
     const vk::PipelineTessellationStateCreateInfo tessellation_state = {
@@ -767,7 +793,9 @@ bool GraphicsPipeline::CreateHighlightMaskPipeline() const {
         }
     };
     add_stage(vk::ShaderStageFlagBits::eVertex, shader_modules[u32(Shader::SwStage::Vertex)]);
-    add_stage(vk::ShaderStageFlagBits::eGeometry, shader_modules[u32(Shader::SwStage::Geometry)]);
+    add_stage(vk::ShaderStageFlagBits::eGeometry, shader_modules[u32(Shader::SwStage::Geometry)]
+                                                      ? shader_modules[u32(Shader::SwStage::Geometry)]
+                                                      : mask_geometry_module);
     add_stage(vk::ShaderStageFlagBits::eTessellationControl,
               shader_modules[u32(Shader::SwStage::TessellationControl)]
                   ? shader_modules[u32(Shader::SwStage::TessellationControl)]

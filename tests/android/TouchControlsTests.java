@@ -37,6 +37,10 @@ final class TouchControlsTests {
         cursorStick(new File(dir, "none"));
         cursorSettings(dir);
         migration(dir);
+        onScreenController(dir);
+        settingsButton(dir);
+        controllerPrompts(dir);
+        immersiveBars();
         safeArea();
     }
 
@@ -186,13 +190,9 @@ final class TouchControlsTests {
     private static void persistence(File dir) throws IOException {
         File file = new File(dir, "settings/controls.properties");
         TouchSettings s = TouchSettings.load(file);
-        check(s.mode == TouchSettings.AUTO && s.opacity == 0.6f && !s.opacityChosen && s.scale == 1f && !s.floatingStick,
+        check(s.onScreenController && s.opacity == 0.6f && !s.opacityChosen && s.scale == 1f && !s.floatingStick,
                 "defaults");
-        check(s.controlsVisible(false) && !s.controlsVisible(true), "Auto shows the controls without a gamepad");
-        s.mode = TouchSettings.ON;
-        check(s.controlsVisible(true), "On always shows them");
-        s.mode = TouchSettings.OFF;
-        check(!s.controlsVisible(false), "Off never does");
+        s.onScreenController = false;
         s.chooseOpacity(0.5f);
         s.scale = 1.2f;
         s.floatingStick = true;
@@ -200,15 +200,15 @@ final class TouchControlsTests {
         s.save();
         s.save();
         s = TouchSettings.load(file);
-        check(s.mode == TouchSettings.OFF && s.opacity == 0.5f && s.scale == 1.2f && s.floatingStick
+        check(!s.onScreenController && s.opacity == 0.5f && s.scale == 1.2f && s.floatingStick
                 && s.x("l1", 0) == 10 && s.y("l1", 0) == 20, "settings persist");
         s.resetLayout();
-        check(s.x("l1", 213) == 213 && s.mode == TouchSettings.OFF && s.opacity == 0.6f && !s.opacityChosen,
+        check(s.x("l1", 213) == 213 && !s.onScreenController && s.opacity == 0.6f && !s.opacityChosen,
                 "reset clears the layout and restores the default opacity");
         Files.write(file.toPath(), ("defaults_version=2\nmode=sideways\nopacity=9\nscale=NaN\nlayout.s.cross=50\nlayout.x.cross=abc\n")
                 .getBytes(StandardCharsets.UTF_8));
         s = TouchSettings.load(file);
-        check(s.mode == TouchSettings.AUTO && s.opacity == 1f && s.scale == 1f && s.size("cross") == TouchLayout.MAX_SIZE
+        check(s.onScreenController && s.opacity == 1f && s.scale == 1f && s.size("cross") == TouchLayout.MAX_SIZE
                 && s.x("cross", 7) == 7, "bad values fall back or are clamped");
     }
 
@@ -319,6 +319,247 @@ final class TouchControlsTests {
                 && s.directTouch, "out-of-range cursor settings are clamped; only false turns Direct Touch off");
         check(TouchSettings.cursorSensitivity(47) == 45 && TouchSettings.cursorSensitivity(999) == 100,
                 "the sensitivity moves in steps of 5 within 10..100");
+    }
+
+    /** DCP-MGBAAJ: Off or On, and On unless the player turned it off; 2.0.0's Auto could hide it. */
+    private static void onScreenController(File dir) throws IOException {
+        File file = new File(dir, "mode/controls.properties");
+        check(TouchSettings.load(file).onScreenController, "a new installation has the on-screen controller On");
+        file.getParentFile().mkdirs();
+        String[] on = {"opacity=0.5\n", "mode=\n", "mode=sideways\n", "mode=OFF\n", "mode=2\n", "mode=on\n", "mode=auto\n",
+            "# Set from the launcher\nmode = on\n"};
+        for (String text : on) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            TouchSettings s = TouchSettings.load(file);
+            check(s.onScreenController && s.upgradedFromAuto == text.equals("mode=auto\n"), "On for " + text.trim());
+        }
+        for (String text : new String[] {"mode=off\n", "# Set from the launcher\nmode = off\n"}) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            TouchSettings s = TouchSettings.load(file);
+            check(!s.onScreenController && !s.upgradedFromAuto, "Off stays Off for " + text.trim());
+            s.save();
+            check(!TouchSettings.load(file).onScreenController, "Off persists");
+        }
+
+        Files.write(file.toPath(), ("defaults_version=3\nmode=auto\nopacity=0.7\nopacity_chosen=true\nscale=1.2\n"
+                + "layout.x.l1=10.0\ndirect_touch=false\ncursor_sensitivity=75\n").getBytes(StandardCharsets.UTF_8));
+        TouchSettings.load(file).save();
+        String upgraded = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        check(upgraded.contains("mode=on") && !upgraded.contains("auto"), "saving replaces Auto with On");
+        TouchSettings s = TouchSettings.load(file);
+        check(s.onScreenController && !s.upgradedFromAuto, "Auto is upgraded once");
+        check(s.opacity == 0.7f && s.opacityChosen && s.scale == 1.2f && s.x("l1", 0) == 10 && !s.directTouch
+                && s.cursorSensitivity == 75, "the upgrade keeps every other setting");
+
+        s.scale = 1f;
+        TouchLayout layout = reference(s);
+        layout.showControls(s.onScreenController);
+        layout.down(1, 1120, 545);
+        check(layout.pad().buttons == TouchLayout.CROSS, "On takes the on-screen Cross");
+        s.onScreenController = false;
+        layout.showControls(s.onScreenController);
+        check(layout.pad().buttons == 0 && layout.owner(1) == null, "turning Off releases what was held");
+        check(TouchLayout.SURFACE.equals(layout.down(2, 1120, 545)) && layout.pad().buttons == 0,
+                "Off leaves that finger to the game's touch surface");
+        check(TouchLayout.MENU.equals(layout.down(3, layout.menuX(), TouchLayout.MENU_Y)), "the menu stays reachable");
+        s.directTouch = true;
+        check(s.pointerLiftPx(1f) == TouchSettings.DEFAULT_POINTER_LIFT_DP, "Direct Touch does not depend on it");
+        layout.release();
+        s.onScreenController = true;
+        layout.showControls(s.onScreenController);
+        layout.down(1, 1120, 545);
+        check(layout.pad().buttons == TouchLayout.CROSS, "and On takes it again");
+    }
+
+    /** DCP-LH2J25: the menu button is On unless the player turned it off, and Off leaves no touch area behind. */
+    private static void controllerPrompts(File dir) throws IOException {
+        File game = new File(dir, "prompts-game");
+        File ini = new File(game, "user/dcp.ini");
+        check(ControllerPrompts.of(game) == ControllerPrompts.PLAYSTATION, "no dcp.ini is PlayStation");
+        check(ControllerPrompts.of("") == ControllerPrompts.PLAYSTATION && ControllerPrompts.of((String) null)
+                == ControllerPrompts.PLAYSTATION, "no game folder is PlayStation");
+        check(ControllerPrompts.KEY.equals("controller_prompts"), "the launcher's own key is the only source");
+        ini.getParentFile().mkdirs();
+        String[] playstation = {"", "controller_prompts = playstation\n", "controller_prompts = Xbox\n",
+            "controller_prompts = auto\n", "controller_prompts =\n", "xbox_prompts = xbox\n"};
+        for (String text : playstation) {
+            Files.write(ini.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            check(ControllerPrompts.of(game) == ControllerPrompts.PLAYSTATION, "PlayStation for " + text.trim());
+        }
+        for (String text : new String[] {"controller_prompts = xbox\n", "text_language = en\ncontroller_prompts=xbox\r\n"}) {
+            Files.write(ini.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            check(ControllerPrompts.of(game) == ControllerPrompts.XBOX, "Xbox for " + text.trim());
+        }
+        Files.write(ini.toPath(), "controller_prompts = playstation\n".getBytes(StandardCharsets.UTF_8));
+        check(ControllerPrompts.of(game) == ControllerPrompts.PLAYSTATION, "a changed setting applies on the next read");
+
+        String[][] playstationLabels = {{"cross", "×"}, {"circle", "○"}, {"square", "□"}, {"triangle", "△"}, {"l1", "L1"},
+            {"r1", "R1"}, {"l2", "L2"}, {"r2", "R2"}, {"l3", "L3"}, {"r3", "R3"}, {"start", "START"}, {"padmenu", "MENU"},
+            {"up", "▲"}, {"left", "◀"}, {"right", "▶"}, {"down", "▼"}};
+        String[] xboxLabels = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "MENU", "VIEW", "▲", "◀", "▶", "▼"};
+        int[] playstationAccents = {0xff88aaff, 0xffe38288, 0xffd6a0ce, 0xff83cdaa};
+        int[] xboxAccents = {0xff6fcf4a, 0xffe5524b, 0xff4a8fe8, 0xffeccb3a};
+        for (int i = 0; i < playstationLabels.length; i++) {
+            String control = playstationLabels[i][0];
+            check(ControllerPrompts.PLAYSTATION.label(control).equals(playstationLabels[i][1]), "PlayStation label of " + control);
+            check(ControllerPrompts.XBOX.label(control).equals(xboxLabels[i]), "Xbox label of " + control);
+            if (i < 4) {
+                check(ControllerPrompts.PLAYSTATION.accent(control) == playstationAccents[i], "PlayStation colour of " + control);
+                check(ControllerPrompts.XBOX.accent(control) == xboxAccents[i], "Xbox colour of " + control);
+                check((ControllerPrompts.XBOX.accent(control) >>> 24) == 0xff, "Xbox colour of " + control
+                        + " is opaque, so the opacity setting scales it");
+            }
+        }
+        check(ControllerPrompts.XBOX.accent("cross") != ControllerPrompts.XBOX.accent("circle")
+                && ControllerPrompts.XBOX.accent("square") != ControllerPrompts.XBOX.accent("triangle"),
+                "the Xbox face buttons have four colours: green A, red B, blue X, yellow Y");
+        for (String name : TouchLayout.NAMES) {
+            if (name.endsWith("stick")) continue;
+            check(!ControllerPrompts.XBOX.label(name).isEmpty() || name.equals("dpad"), "Xbox labels " + name);
+            check(ControllerPrompts.XBOX.label(name).length() <= 4 && ControllerPrompts.PLAYSTATION.label(name).length() <= 5,
+                    "the label of " + name + " fits its button");
+        }
+
+        int[][] bits = {{TouchLayout.CROSS}, {TouchLayout.CIRCLE}, {TouchLayout.SQUARE}, {TouchLayout.TRIANGLE},
+            {TouchLayout.L1}, {TouchLayout.R1}, {TouchLayout.L2}, {TouchLayout.R2}, {TouchLayout.L3}, {TouchLayout.R3},
+            {TouchLayout.OPTIONS}, {0}};
+        for (int[] screen : new int[][] {{1280, 720}, {720, 1280}}) {
+            TouchLayout layout = new TouchLayout(TouchSettings.load(new File(dir, "none")));
+            layout.viewport(screen[0], screen[1], 0, 0, 0, 0);
+            for (int i = 0; i < bits.length; i++) {
+                String name = playstationLabels[i][0];
+                layout.release();
+                layout.down(1, layout.originX() + layout.x(name) * layout.unit(), layout.originY() + layout.y(name) * layout.unit());
+                TouchLayout.Pad pad = layout.pad();
+                boolean touchpad = name.equals("padmenu");
+                check(pad.buttons == bits[i][0], name + " sends its own button at " + screen[0] + "x" + screen[1]);
+                check(touchpad == (pad.touchpad == TouchLayout.TOUCHPAD_LEFT), name + " touchpad click at " + screen[0] + "x" + screen[1]);
+                String xbox = ControllerPrompts.XBOX.label(name), classic = ControllerPrompts.PLAYSTATION.label(name);
+                check(!xbox.isEmpty() && !classic.isEmpty(), name + " is labelled in both styles");
+            }
+            layout.release();
+        }
+
+        File settings = new File(dir, "prompts-settings/controls.properties");
+        settings.getParentFile().mkdirs();
+        TouchSettings saved = TouchSettings.load(settings);
+        saved.settingsButton = false;
+        saved.onScreenController = false;
+        saved.save();
+        check(!new String(Files.readAllBytes(settings.toPath()), StandardCharsets.UTF_8).contains("prompt"),
+                "the touch settings file holds no second prompts setting");
+        Files.write(ini.toPath(), "controller_prompts = xbox\n".getBytes(StandardCharsets.UTF_8));
+        TouchSettings again = TouchSettings.load(settings);
+        check(ControllerPrompts.of(game) == ControllerPrompts.XBOX && !again.settingsButton && !again.onScreenController,
+                "the style does not depend on the settings button or the on-screen controller switch");
+        check(ControllerPrompts.XBOX.family.equals("Xbox") && ControllerPrompts.PLAYSTATION.family.equals("PlayStation"),
+                "the overlay is described by its style");
+    }
+
+    private static void settingsButton(File dir) throws IOException {
+        File file = new File(dir, "settings-button/controls.properties");
+        check(TouchSettings.load(file).settingsButton, "a new installation shows the settings button");
+        file.getParentFile().mkdirs();
+        String[] on = {"opacity=0.5\n", "settings_button=\n", "settings_button=sideways\n", "settings_button=OFF\n",
+            "settings_button=on\n", "mode=off\n", "# Set from the launcher\nsettings_button = on\n"};
+        for (String text : on) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            check(TouchSettings.load(file).settingsButton, "On for " + text.trim());
+        }
+        for (String text : new String[] {"settings_button=off\n", "# Set from the launcher\nsettings_button = off\n"}) {
+            Files.write(file.toPath(), text.getBytes(StandardCharsets.UTF_8));
+            TouchSettings s = TouchSettings.load(file);
+            check(!s.settingsButton && s.onScreenController, "Off stays Off for " + text.trim() + ", the controller untouched");
+            s.save();
+            check(!TouchSettings.load(file).settingsButton, "Off persists");
+        }
+
+        Files.write(file.toPath(), ("defaults_version=3\nmode=off\nsettings_button=off\nopacity=0.7\nopacity_chosen=true\n"
+                + "layout.x.l1=10.0\n").getBytes(StandardCharsets.UTF_8));
+        TouchSettings s = TouchSettings.load(file);
+        check(!s.onScreenController && !s.settingsButton, "each switch has its own key");
+        s.settingsButton = true;
+        s.save();
+        s = TouchSettings.load(file);
+        check(!s.onScreenController && s.settingsButton && s.opacity == 0.7f && s.x("l1", 0) == 10,
+                "changing one switch keeps the other and every other setting");
+        s.onScreenController = true;
+        s.settingsButton = false;
+        s.save();
+        s = TouchSettings.load(file);
+        check(s.onScreenController && !s.settingsButton, "the pair persists in either order");
+        s.resetLayout();
+        check(!s.settingsButton, "Reset controller layout does not bring the button back");
+
+        int[][] screens = {{1280, 720}, {2400, 1080}, {1920, 1200}, {1080, 2400}, {1200, 1920}};
+        for (int[] size : screens) {
+            for (boolean controller : new boolean[] {true, false}) {
+                TouchSettings t = TouchSettings.load(new File(dir, "none"));
+                TouchLayout layout = new TouchLayout(t);
+                layout.viewport(size[0], size[1], 0, 0, 0, 0);
+                layout.showControls(controller);
+                String where = size[0] + "x" + size[1] + (controller ? " with" : " without") + " the controller";
+                float x = layout.menuX() * layout.unit(), y = TouchLayout.MENU_Y * layout.unit();
+                check(layout.menuButtonShown() && TouchLayout.MENU.equals(layout.down(1, x, y)), "the button takes a finger on " + where);
+                layout.showMenuButton(false);
+                check(layout.owner(1) == null && !layout.menuButtonShown(), "hiding it releases a finger that held it, on " + where);
+                check(TouchLayout.SURFACE.equals(layout.down(1, x, y)) && layout.pad().buttons == 0,
+                        "hidden, its place is the game's touch surface on " + where);
+                check(TouchLayout.SURFACE.equals(layout.up(1)), "and lifting there never opens the menu on " + where);
+                layout.showMenuButton(true);
+                check(TouchLayout.MENU.equals(layout.down(1, x, y)), "showing it again restores the touch area on " + where);
+                layout.release();
+            }
+        }
+
+        TouchSettings t = TouchSettings.load(new File(dir, "none"));
+        TouchLayout layout = reference(t);
+        layout.showMenuButton(false);
+        layout.down(1, 1120, 545);
+        check(layout.pad().buttons == TouchLayout.CROSS, "the on-screen controller does not depend on the button");
+        layout.release();
+        layout.showControls(false);
+        check(TouchLayout.SURFACE.equals(layout.down(1, 1120, 545)) && TouchLayout.SURFACE.equals(layout.down(2, 640, 46)),
+                "with both Off the whole screen is the touch surface");
+        layout.release();
+        layout.showControls(true);
+        layout.edit();
+        check(layout.editDown(1, 640, 30) == TouchLayout.EditAction.DONE && !layout.editing(),
+                "the layout editor still ends with DONE while the button is hidden");
+    }
+
+    /** DCP-LH2J25: the system bars are hidden again at each event that can bring them back, and only then. */
+    private static void immersiveBars() {
+        ImmersiveBars bars = new ImmersiveBars();
+        check(bars.hide(ImmersiveBars.Event.CREATE), "the bars are hidden when the screen is created");
+        for (ImmersiveBars.Event e : new ImmersiveBars.Event[] {ImmersiveBars.Event.SURFACE, ImmersiveBars.Event.RESUME,
+            ImmersiveBars.Event.ORIENTATION, ImmersiveBars.Event.CONTROLLER}) {
+            check(!bars.hide(e), e + " before the window has focus asks for nothing the system would take");
+        }
+        check(bars.hide(ImmersiveBars.Event.FOCUS_GAINED), "focus arriving hides them");
+        for (ImmersiveBars.Event e : new ImmersiveBars.Event[] {ImmersiveBars.Event.SURFACE, ImmersiveBars.Event.RESUME,
+            ImmersiveBars.Event.ORIENTATION, ImmersiveBars.Event.CONTROLLER}) {
+            check(bars.hide(e), e + " hides them again");
+        }
+        check(bars.insets(false) == 0, "no bar, nothing to watch");
+        check(bars.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS && bars.insets(true) == 0, "a visible bar is looked at once");
+        check(!bars.recheck(false) && bars.stayedVisible() == 0, "a bar the swipe showed and the system hid is left alone");
+        check(bars.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS, "and the next appearance is watched again");
+        check(bars.recheck(true) && bars.stayedVisible() == 1, "a bar still visible after the limit is hidden and counted");
+
+        check(!bars.hide(ImmersiveBars.Event.FOCUS_LOST), "a dialog or another app taking focus asks for nothing");
+        check(bars.insets(true) == 0, "its bars are not fought while it has focus");
+        check(!bars.hide(ImmersiveBars.Event.RESUME) && !bars.hide(ImmersiveBars.Event.SURFACE),
+                "the background or a surface change without focus waits for the focus");
+        check(bars.hide(ImmersiveBars.Event.FOCUS_GAINED), "the dialog closing or the app returning hides them");
+
+        ImmersiveBars lost = new ImmersiveBars();
+        lost.hide(ImmersiveBars.Event.FOCUS_GAINED);
+        check(lost.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS, "a look is waiting");
+        lost.hide(ImmersiveBars.Event.FOCUS_LOST);
+        check(!lost.recheck(true) && lost.stayedVisible() == 0, "a look that finds the focus gone hides nothing");
+        check(lost.hide(ImmersiveBars.Event.FOCUS_GAINED) && lost.insets(true) == ImmersiveBars.REVEAL_LIMIT_MS,
+                "and the watch is free again afterwards");
     }
 
     private static void screens(File file) {

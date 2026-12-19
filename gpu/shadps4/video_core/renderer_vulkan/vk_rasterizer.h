@@ -164,6 +164,8 @@ private:
     void ReportWaterDiag(const GraphicsPipeline* pipeline);
     void ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_indexed, u32 vertex_count,
                            bool indirect);
+    void FillIssue84PipelineSample(const GraphicsPipeline* pipeline,
+                                   DcpIssue84Diag::DrawInfo& info) const;
     bool SkipsNarrowWaterReader(const GraphicsPipeline* pipeline);
     /// dcp: a draw continuing the open render pass with the same inputs gets the same render
     /// state (RenderStateMemo); nothing can have broken the pass in between (barriers, copies and
@@ -208,7 +210,7 @@ private:
     void UpdateDepthStencilState() const;
     /// dcp: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
     vk::Pipeline SquarePass(const GraphicsPipeline& pipeline) const;
-    void UpdatePrimitiveState(bool is_indexed) const;
+    void UpdatePrimitiveState(bool is_indexed, const GraphicsPipelineKey& key) const;
     void UpdateRasterizationState() const;
     void UpdateColorBlendingState(const GraphicsPipeline* pipeline) const;
 
@@ -309,6 +311,9 @@ private:
     void ResolveVertexBuffers(const GraphicsPipeline* pipeline, const PreparedDraw* prepared);
     void EmitVertexBuffers();
     void ResolveIndexBuffer(u32 index_offset);
+    /// The quad list triangles route: binds the converted indices, returns how many to draw (0 skips the draw).
+    u32 ResolveQuadListTriangles(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset);
+    void NoteQuadListTrianglesSkip(const char* reason);
     void EmitIndexBuffer();
 
     void ResetBindings(bool is_compute);

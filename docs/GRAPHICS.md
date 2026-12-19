@@ -79,6 +79,43 @@ draws a quad list and a rect list through the generated shaders on the machine's
 On a GPU whose corners are exact, the comparison gives the same result as truncation. That this was the flashing
 triangles of Issue #84 (Qualcomm Adreno X2-45) is not yet confirmed on that hardware.
 
+When a GPU needs clip distance emulation (NVIDIA's own driver, or a driver without `shaderClipDistance`), the vertex
+shader passes the distances in location 0 and its other outputs one location up. The generated shaders now forward that
+layout; before, they forwarded the outputs at their original locations and dropped the distances. The fragment shader
+that only discards (a draw with clip distances and no pixel shader) is now also kept in the pipeline cache, which used to
+reload it empty. Both changes raised the pipeline key version, so pipeline caches are rebuilt once.
+
+`DCP_QUAD_LIST_ROUTE=geometry` (on Android, `quad_list_route = geometry` in the game's `dcp.ini`) is an experimental
+route for diagnosing Issue #84: quad lists drawn by a vertex shader alone become four-vertex primitives that a generated
+geometry shader turns into the two triangles the OpenGL renderer draws (corners 0, 1, 3, 2). Indices, primitive restart,
+instancing and vertex offsets stay as the guest gave them, and a flat input takes the quad's provoking vertex (first or
+last) on both triangles. It is off by default and needs geometry shaders; without them, and for rect lists, tessellation
+stays. The `Issue84 diag: active` line names the route in `quad_lists=`. The GPU tests draw quads with four vertex
+colours, a four-region texture, a translucent colour, perspective, flat inputs, an index buffer and emulated clip
+distances through both routes, and check every pixel of both triangles. A pass on a desktop GPU or a software renderer
+does not show how a Qualcomm driver behaves.
+
+`DCP_QUAD_LIST_ROUTE=triangles` (on Android, `quad_list_route = triangles`, the launcher's **Quad Rendering** →
+**Indexed Triangles (Experimental)**) is a second experimental route that needs no extra shader stage: the renderer
+converts each quad's four indices (or vertices) into six 32-bit indices in the stream buffer and draws a triangle list.
+Each triangle keeps the quad's winding and ends or starts on the quad's provoking vertex, the vertex the geometry route
+gives flat inputs: first provoking `0,1,2 / 0,2,3`; last provoking `0,1,3 / 1,2,3` when the pipeline provokes with the
+last vertex, `3,0,1 / 3,1,2` otherwise. The diagonal (0-2 when provoking first) differs from the geometry route's (1-3),
+which only changes how a non-parallelogram quad interpolates. A restart index drops the quad being assembled, a trailing
+partial quad draws nothing, 16-bit and 32-bit indices are read without alignment assumptions, and indices the GPU wrote
+are read back first. Indirect quad draws (their count is only known to the GPU), guest tessellation or geometry stages,
+and rect lists keep tessellation. A draw whose indices are outside mapped GPU memory, above 6M converted indices, or
+without stream buffer space draws nothing and logs `Quad lists: triangles route skipped a draw` (at most eight times).
+The pipeline key carries the route, so pipelines of different routes are never shared.
+
+The shader recompiler follows GCN for float NaN inputs (shadPS4 #5257): `V_MIN/MAX_F32`, `V_MIN3/MAX3_F32` return the
+operand that is not NaN (SPIR-V `NMin`/`NMax`), `V_MED3_F32` is `V_MIN3_F32` when an input is NaN, and the clamp output
+modifier turns NaN into 0 when the shader's `DX10_CLAMP` bit is set (otherwise it stays `FClamp`). Unordered compares
+(`V_CMP_N*`) are true for NaN, and `V_MAC_LEGACY_F32` / `V_MAD_LEGACY_F32` use the DX9 rule that 0 times anything is 0.
+The OpenGL and Direct3D 11 renderers emit the same rules in GLSL. These raised the shader binary and pipeline key
+versions, so Vulkan shader and pipeline caches are rebuilt once. Shaders do not declare `SignedZeroInfNanPreserve`, so a
+driver may still fold NaN handling away; the GPU tests check the generated instructions against GCN results per operand.
+
 ### Qualcomm draw diagnostics
 
 On a Qualcomm GPU (vendor `0x5143`), or with `DCP_ISSUE84_DIAG=1`, the log starts with `Issue84 diag: active ...`
@@ -87,7 +124,9 @@ loops, snapshots, interpolation gaps, provoking vertex, flat blending, rect and 
 `Issue84 summary` lines, at frames 300, 1200, 4800, 19200 and 76800 (or after 100000 draws if frames are not counted).
 A summary has the draws seen (direct, indirect, indexed, classified, unclassified), primitive types, tessellation draws
 and pipelines, unique pipelines, blending, snapshots, feedback hazards, interpolation use, pipelines whose depth or
-colour format fell back, and the route (interpolation, static pipeline state, vertex input, feedback loop). The
+colour format fell back, the route (interpolation, static pipeline state, vertex input, feedback loop) and the quad list
+route: the one requested and the one in effect, the direct quad draws of each route and the indirect ones the indexed
+triangles route left on tessellation. The
 startup `Host: process x86-64, native ARM64 (x86-64 emulation)` line tells a Windows on Arm (or translated Linux) machine
 from an x86-64 one; its `CPU:` line then names the translator's virtual processor.
 

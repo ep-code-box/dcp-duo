@@ -3,6 +3,10 @@
 # Defaults to RelWithDebInfo. The AppImage uses Release.
 #
 #   tools/build.sh            build build/cmake/linux/bin/dragons_crown_pro
+#   tools/build.sh --verbose  print every line in the terminal (without it: one progress area and a report, with the
+#                              complete output under build/logs/validation, latest/summary.txt)
+#   tools/build.sh --validate-all  the incremental build and the headless tests, with the Android checks Linux can run;
+#                              the Android packages are built on Windows only (tools\test.ps1 -AndroidAll)
 #   tools/build.sh --clean    delete build/cmake/linux first
 #   tools/build.sh --release  build with the Release configuration
 #   tools/build.sh --test     also build and run the focused tests (--keep-image: without updating the boot image)
@@ -21,11 +25,14 @@
 #                              ownership in every pose of the Sorceress, Amazon and Dwarf) with the online appearance
 #                              tests and the supported-build parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
+#   tools/build.sh --android-storage build and run only the Android Game Storage tests: installation and storage, package
+#                              unpacking, launcher, Android Java parts and package validator (no game build)
 #   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
 #   tools/build.sh --native-frames    build and run only the native high refresh rate, frame pacing, present and
 #                              supported-build parity tests (no game build)
+#   tools/build.sh --character-highlight build and run only the Character Highlight tests (no game build)
 #   tools/build.sh --ai-cooking       rebuild and run only the AI Companion Cooking tests with every research image required,
 #                              the recipe catalog check and the supported-build parity contract (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
@@ -35,14 +42,18 @@
 #
 # Missing tools or libraries are listed; packaging/linux/ci-deps.sh installs them on Ubuntu 20.04 (the release baseline).
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project dcp --config test -- bash "$0" "$@"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 build_dir=$root/build/cmake/linux
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
 loader_args=()
+original_args=("$@") verbose=0 validate_all=0
 while (($#)); do
     case $1 in
         --clean) clean=1 ;;
+        --verbose) verbose=1 ;;
+        --validate-all) validate_all=1 ;;
         --release) config=Release ;;
         --test) test=1 ;;
         --test-only) test=1; test_only=1 ;;
@@ -58,11 +69,13 @@ while (($#)); do
         --vulkan-pipeline) vulkan_pipeline=1 ;;
         --native-frames) native_frames=1 ;;
         --ai-cooking) ai_cooking=1 ;;
+        --character-highlight) character_highlight=1 ;;
+        --android-storage) android_storage=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -73,6 +86,41 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 if ((test_only && (clean || image || run))); then
     die '--test-only cannot be combined with --clean, --image or --run.'
+fi
+if ((validate_all && (clean || image || run))); then
+    die '--validate-all cannot be combined with --clean, --image or --run.'
+fi
+
+# Run by hand, the script runs itself as a captured step and shows progress and a report. CI keeps the plain output.
+if [[ -z ${DCP_VALIDATION_CHILD:-} ]] && ((!run)) && { ((validate_all)) || [[ -z ${CI:-} ]]; }; then
+    # shellcheck source=_validation.sh
+    . "$root/tools/_validation.sh"
+    validation_verbose=$verbose
+    child_args=()
+    for argument in ${original_args[@]+"${original_args[@]}"}; do
+        case $argument in --verbose|--validate-all) ;; *) child_args+=("$argument") ;; esac
+    done
+    command="tools/build.sh${original_args[*]:+ ${original_args[*]}}"
+    trap validation_abort EXIT
+    trap 'exit 130' INT TERM HUP
+    if ((validate_all)); then
+        release=()
+        [[ $config != Release ]] || release=(--release)
+        validation_start 'Linux validation' "$command" 3
+        validation_step LINUX 'Linux build' 14400 linux-build.log bash "$root/tools/build.sh" ${release[@]+"${release[@]}"}
+        validation_step LINUX 'Linux tests and Android checks' 14400 linux-tests.log bash "$root/tools/build.sh" --test-only ${release[@]+"${release[@]}"}
+        validation_skip ANDROID 'Android packages' android-packages.log \
+            'tools/build-android.ps1 is Windows only: run .\tools\test.ps1 -AndroidAll on Windows'
+    else
+        kind=build
+        ((!(test || editor || save_page || appearance_store || appearance_poses || launcher || recomp || steam_deck_input ||
+            vulkan_pipeline || native_frames || ai_cooking || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
+        validation_start "Linux $kind" "$command" 1
+        validation_step LINUX "Linux $kind" 14400 "linux-$kind.log" bash "$root/tools/build.sh" ${child_args[@]+"${child_args[@]}"}
+    fi
+    code=0
+    validation_finish || code=$?
+    exit "$code"
 fi
 
 update_image() {
@@ -104,15 +152,56 @@ android_diagnostics_tests() {
     work=$(mktemp -d "${TMPDIR:-/tmp}/dcp-android-tests-XXXXXX")
     src=$root/android/app/src/main/java/io/github/dragonscrownpropc
     mkdir "$work/classes" "$work/scratch"
-    javac -encoding UTF-8 -d "$work/classes" "$src/DiagnosticLog.java" "$src/ExecutionEnvironment.java" "$src/NativeOperation.java" \
+    javac -encoding UTF-8 -d "$work/classes" "$src/DiagnosticLog.java" "$src/LogCopy.java" "$src/ExecutionEnvironment.java" "$src/NativeOperation.java" \
         "$src/InstallProgress.java" "$src/InstallSource.java" "$src/DriverPackage.java" \
+        "$src/DriverHealth.java" "$src/DriverSelection.java" "$src/DriverCatalog.java" "$src/DriverRecommendation.java" \
         "$src/TouchLayout.java" "$src/TouchSettings.java" "$src/SessionOutcome.java" "$src/SessionStats.java" \
-        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/SafeArea.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$root/tests/android/TouchControlsTests.java" \
+        "$src/DeviceReport.java" "$src/AndroidText.java" "$src/ControllerPrompts.java" "$src/SafeArea.java" "$src/ImmersiveBars.java" "$src/LinkTarget.java" "$src/InstallCancel.java" "$src/PadAxis.java" "$src/StorageVolumes.java" "$root/tests/android/TouchControlsTests.java" \
         "$root/tests/android/DeviceDiagnosticsTests.java" "$root/tests/android/AndroidTextTests.java" \
+        "$root/tests/android/DriverStoreTests.java" "$root/tests/android/GameStorageTests.java" \
         "$root/tests/android/AndroidDiagnosticsTests.java" &&
         timeout 60 java -cp "$work/classes" io.github.dragonscrownpropc.AndroidDiagnosticsTests "$work/scratch" || status=$?
     case $work in "${TMPDIR:-/tmp}"/dcp-android-tests-?*) rm -rf -- "$work" ;; esac
     return "$status"
+}
+
+android_sdk_platform() {
+    local sdk compile candidate
+    compile=$(sed -n 's/^dcp\.compileSdk=//p' "$root/android/gradle.properties" | tr -d '\r')
+    for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/Android/Sdk"; do
+        candidate=$sdk/platforms/android-$compile/android.jar
+        if [[ -n $sdk && -f $candidate ]]; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Every app source against the SDK's android.jar (javac only, no Gradle).
+android_java_compile() {
+    local work classpath status=0
+    classpath=$(android_sdk_platform) || return 1
+    work=$(mktemp -d "${TMPDIR:-/tmp}/dcp-android-javac-XXXXXX")
+    mkdir "$work/classes"
+    {
+        printf 'package io.github.dragonscrownpropc;\npublic final class BuildConfig {\n'
+        sed -n "s/.*buildConfigField 'boolean', '\([A-Z_]*\)'.*/    public static final boolean \1 = true;/p
+            s/.*buildConfigField 'String', '\([A-Z_]*\)'.*/    public static final String \1 = \"\";/p" "$root/android/app/build.gradle"
+        printf '    public static final String VERSION_NAME = "";\n}\n'
+    } > "$work/BuildConfig.java"
+    find "$root/android/app/src/main/java" -name '*.java' -print0 |
+        xargs -0 javac -encoding UTF-8 -proc:none --release 17 -classpath "$classpath" -d "$work/classes" "$work/BuildConfig.java" || status=$?
+    case $work in "${TMPDIR:-/tmp}"/dcp-android-javac-?*) rm -rf -- "$work" ;; esac
+    return "$status"
+}
+
+run_android_java_compile() {
+    if command -v javac >/dev/null && android_sdk_platform >/dev/null; then
+        run_test 'Android Java compile (every app source against the SDK android.jar)' android_java_compile
+    else
+        printf 'Android Java compile: SKIPPED (no JDK or Android SDK platform)\n'
+    fi
 }
 
 # tools/android-logs.ps1's device-free decisions under PowerShell 7, in an isolated temporary directory.
@@ -133,22 +222,44 @@ android_package_tests() {
     return "$status"
 }
 
+# tools/build-android-device.ps1's decisions against a simulated device (the script itself is Windows only).
+android_device_tests() {
+    local work status=0
+    work=$(mktemp -d "${TMPDIR:-/tmp}/dcp-android-device-tests-XXXXXX")
+    timeout 120 pwsh -NoProfile -NonInteractive -File "$root/tests/android/android_device_tests.ps1" "$work" || status=$?
+    case $work in "${TMPDIR:-/tmp}"/dcp-android-device-tests-?*) rm -rf -- "$work" ;; esac
+    return "$status"
+}
+
 # run_test <title> <executable> [arguments]: announces, runs and times one test. With keep_going (the --test run), a failure
-# is recorded and the independent tests after it still run; finish_tests then fails the run.
+# is recorded and the independent tests after it still run; finish_tests then fails the run. Its output is also kept in
+# $failure_logs when that is set, since the summary alone does not say why it failed.
 keep_going=0
 failed_tests=()
+failure_logs=
+run_count=0
 run_test() {
-    local title=$1 begin status=0
+    local title=$1 begin status=0 log=
     shift
     [[ -n $title ]] && step "Running the $title"
     begin=$(now_ms)
-    "$@" || status=$?
+    if ((keep_going)) && [[ -n $failure_logs ]]; then
+        run_count=$((run_count + 1))
+        log=$failure_logs/linux-$run_count-$(basename "$1").log
+        local command=("$@")
+        # Line buffered, so a crash does not take the last lines with it.
+        [[ -f $1 ]] && command=(stdbuf -oL "$@")
+        "${command[@]}" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+    else
+        "$@" || status=$?
+    fi
     if ((status)); then
         printf 'LINUX-STEP|%s|FAIL|exit=%s|ms=%s\n' "$(basename "$1")" "$status" "$(($(now_ms) - begin))"
         ((keep_going)) || return "$status"
-        failed_tests+=("$(basename "$1") (exit code $status)")
+        failed_tests+=("$(basename "$1") (exit code $status)${log:+, output in $log}")
         return 0
     fi
+    [[ -z $log ]] || rm -f -- "$log"
     printf 'LINUX-STEP|%s|ms=%s\n' "$(basename "$1")" "$(($(now_ms) - begin))"
 }
 finish_tests() {
@@ -318,10 +429,10 @@ while read -r path url commit; do
     mkdir -p "$dir"
     git -C "$dir" init --quiet
     git -C "$dir" fetch --quiet --depth 1 "$url" "$commit"
-    git -C "$dir" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    git -C "$dir" -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD
     [[ -f $dir/.gitmodules ]] && git -C "$dir" submodule update --quiet --init --recursive --depth 1
     for patch in "${PATCHES[@]}"; do
-        git -C "$dir" apply "$patch"
+        git -C "$dir" -c core.autocrlf=false apply "$patch"
     done
     printf '%s' "$expected" > "$dir/.dcp_commit"
 done < "$root/gpu/deps.txt"
@@ -409,6 +520,28 @@ if ((appearance_poses)); then
     run_test 'supported-build parity tests' "$build_dir/bin/dcp-build-parity-tests" || failed=1
     exit "$failed"
 fi
+if ((android_storage)); then
+    step 'Building the Android Game Storage tests'
+    rm -f "$build_dir/bin/dcp-launcher-tests"
+    ninja -C "$build_dir" -j 4 dcp-android-install-tests dcp-pkg-extract-tests dcp-launcher-tests
+    keep_going=1
+    run_test 'Android game installation and Game Storage tests' "$build_dir/bin/dcp-android-install-tests"
+    run_test 'package unpacking tests' "$build_dir/bin/dcp-pkg-extract-tests"
+    run_test 'launcher tests' "$build_dir/bin/dcp-launcher-tests"
+    if command -v javac >/dev/null && command -v java >/dev/null; then
+        run_test 'Android diagnostics tests (storage volumes, installer destinations)' android_diagnostics_tests
+    else
+        printf 'Android diagnostics tests: SKIPPED (no JDK)\n'
+    fi
+    run_android_java_compile
+    if command -v pwsh >/dev/null; then
+        run_test 'Android package validator tests' android_package_tests
+    else
+        printf 'Android package validator tests: SKIPPED (no PowerShell 7)\n'
+    fi
+    finish_tests
+    exit 0
+fi
 if ((launcher)); then
     step 'Building the launcher tests'
     ninja -C "$build_dir" dcp-launcher-tests dcp-executable-identity-tests dcp-game-install-tests
@@ -460,6 +593,12 @@ if ((native_frames)); then
     run_test 'present tests (swapchain images, present mode, flip pacing)' "$build_dir/bin/dcp-present-tests" || failed=1
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
     exit "$failed"
+fi
+if ((character_highlight)); then
+    step 'Building the Character Highlight tests'
+    ninja -C "$build_dir" dcp-character-highlight-tests
+    run_test 'Character Highlight tests (setting, F7 hotkey, atlas signature table, runtime image match, mask outline)' "$build_dir/bin/dcp-character-highlight-tests"
+    exit
 fi
 if ((ai_cooking)); then
     step 'Building the AI Companion Cooking tests'
@@ -517,8 +656,12 @@ fi
 
 if ((test)); then
     keep_going=1
+    failure_logs=$root/build/test-history/failures
+    mkdir -p "$failure_logs"
+    rm -f -- "$failure_logs"/linux-*.log
     start_editor
     run_test 'build.sh test-run function tests (a failing group does not hide the others, the summary, an unfinished editor run)' bash "$root/tests/build_sh_tests.sh" "$root"
+    run_test 'validation report tests (tools/_validation.sh on synthetic steps: results, logs, redaction, timeout, interruption)' bash "$root/tests/validation_sh_tests.sh" "$root"
     run_test 'launcher tests' "$build_dir/bin/dcp-launcher-tests"
     run_test 'launcher startup without Vulkan tests' "$build_dir/bin/dcp-launcher-startup-tests"
     run_test 'Korean localization tests (USA and Europe profiles, corpus, Hangul atlas and glyph table)' "$build_dir/bin/dcp-korean-localization-tests"
@@ -581,9 +724,9 @@ if ((test)); then
     if ((test_only)); then
         printf 'Vulkan compatibility GPU tests: SKIPPED (--test-only)\n'
     else
-        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set and rect/quad list tessellation fallbacks on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
+        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks and quad list interpolation on both quad routes on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
     fi
-    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics)' "$build_dir/bin/dcp-issue84-tests"
+    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route)' "$build_dir/bin/dcp-issue84-tests"
     run_test 'water diagnostics tests (AMD only, deduplication, cap)' "$build_dir/bin/dcp-water-diag-tests"
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"
     run_test 'True Ultrawide hook tests' "$build_dir/bin/dcp-ultrawide-tests"
@@ -598,21 +741,23 @@ if ((test)); then
     run_test 'portable SRT walker program tests (pointer chains, integer ops, unreadable memory, malformed programs)' "$build_dir/bin/dcp-srt-program-tests"
     run_test 'portable equeue and Android boot runtime tests' "$build_dir/bin/dcp-equeue-boot-tests"
     run_test 'Android Vulkan smoke model tests (pattern, pixel readback reference, swapchain lifecycle decisions)' "$build_dir/bin/dcp-vulkan-smoke-model-tests"
-    run_test 'Android host model tests (game surface ownership, cancellable guest waits, committed buffer arenas)' "$build_dir/bin/dcp-android-host-model-tests"
+    run_test 'Android host model tests (game surface ownership, cancellable guest waits, committed buffer arenas, performance hint sessions)' "$build_dir/bin/dcp-android-host-model-tests"
     run_test 'Android pad tests (guest pad handle, on-screen controller without a gamepad, taps, merge with a gamepad)' "$build_dir/bin/dcp-android-pad-tests"
     run_test 'pixel diagnostics tests (pixel stats, format conversion, row pitch, sample cap, pre-rotation)' "$build_dir/bin/dcp-pixel-diag-tests"
     run_test 'audio frames tests (8-channel mapping, volume, stereo fold, the Android sink ring)' "$build_dir/bin/dcp-audio-frames-tests"
     run_test 'crypto tests (SHA-1, SHA-256, HMAC, AES and RSA known answers on the platform backend)' "$build_dir/bin/dcp-crypto-tests"
-    run_test 'Android game installation tests (stages, every build, invalid packages, cancellation, existing install kept)' "$build_dir/bin/dcp-android-install-tests"
+    run_test 'Android game installation and Game Storage tests (stages, every build, invalid packages, cancellation, existing install kept, volumes, moves, recovery)' "$build_dir/bin/dcp-android-install-tests"
     run_test 'package unpacking tests (AES-XTS against the earlier algorithm, synthetic fake package, pipelined and sequential extraction, cancellation, failures)' "$build_dir/bin/dcp-pkg-extract-tests"
     if command -v javac >/dev/null && command -v java >/dev/null; then
         run_test 'Android diagnostics tests (numbered session logs, export, execution environment detection)' android_diagnostics_tests
     else
         printf 'Android diagnostics tests: SKIPPED (no JDK)\n'
     fi
+    run_android_java_compile
     if command -v pwsh >/dev/null; then
         run_test 'Android log collection tests (device choice, session log names, crash buffer selection, numbered collections)' android_logs_tests
         run_test 'Android package validator tests (system libraries, packaged libraries, API 30 stubs)' android_package_tests
+        run_test 'Android device deploy tests (signing preflight, device choice, APK checks, verified transfer)' android_device_tests
     else
         printf 'Android log collection tests: SKIPPED (no PowerShell 7)\n'
     fi

@@ -5,7 +5,7 @@ the runtime, hooks, memory, signals and timing. The current model is described i
 [ANDROID_ARCHITECTURE.md](ANDROID_ARCHITECTURE.md); reference projects are in [ANDROID_REFERENCES.md](ANDROID_REFERENCES.md).
 
 Nothing in this document has been built or run on ARM64. Phase 02 implemented the guest-CPU interface and the
-FEXCore backend (see [The guest-CPU interface](#the-guest-cpu-interface-implemented-in-phase-02-not-built)) and the
+FEXCore backend (see [The guest-CPU interface](#the-guest-cpu-interface-phase-02-built-into-the-first-arm64-package-in-and-03-not-yet-run-successfully)) and the
 synthetic self-tests ([ANDROID_TESTING.md](ANDROID_TESTING.md)); none of it has been compiled yet.
 
 ## What the guest code needs
@@ -385,6 +385,13 @@ and the runtime never maps over memory it did not reserve. Initializing FEXCore 
 sessions) can only shorten the prefix, if the kernel placed some of FEXCore's memory inside the range; it cannot overlap
 it, and it does not cause the hang. The reservation stays for the life of the worker process, so the launcher now retires the worker after the memory
 self-test and the loader check (see [ANDROID_TESTING.md](ANDROID_TESTING.md#startup-safety)).
+
+**Call-return stack balance.** FEX predicts guest returns with a call-return stack (x25), and every guest `ret` pops one
+entry. `src/guest_cpu_fex.cpp` maps it with a `PROT_NONE` guard page on each side. An outermost host-to-guest entry pushes
+the empty entry its final `ret` pops, as FEX's `ExecuteJITCallback` does, so x25 returns to where it started; nested
+entries get their value back afterwards. Without that push each outermost call left x25 16 bytes lower, and a host thread
+that calls the game often enough would run it off its map. An unbalanced entry is counted, and a guard fault from a JIT load
+or store through x25 re-centres it and is counted too (`guest_cpu_stats`); any other fault reaches the fatal handler.
 
 ## ARM64 and x86-64 Android packages
 

@@ -608,8 +608,8 @@ Remove	Remover
 Settings	Configurações
 Lobby	Lobby
 Show me in Lobby	Mostrar meu nome no Lobby
-Enable this option to let other Dragon's Crown Pro players see your Online name and send you a friend request.	Ative esta opção para que outros jogadores de Dragon's Crown Pro vejam seu nome online e possam enviar um pedido de amizade.
-Other Dragon's Crown Pro players can see your Online name and send you a friend request.	Outros jogadores de Dragon's Crown Pro podem ver seu nome online e enviar um pedido de amizade.
+Enable this option to let other players on the shared server, whatever client they use, see your Online name and send you a friend request.	Ative esta opção para que outros jogadores do servidor compartilhado, qualquer que seja o cliente que usem, vejam seu nome online e possam enviar um pedido de amizade.
+Other players on the shared server, whatever client they use, can see your Online name and send you a friend request.	Outros jogadores do servidor compartilhado, qualquer que seja o cliente que usem, podem ver seu nome online e enviar um pedido de amizade.
 Players in Lobby	Jogadores no Lobby
 Send friend request	Enviar pedido de amizade
 Pending	Pendente
@@ -624,6 +624,8 @@ Updated %s min ago	Atualizado há %s min
 Version unknown	Versão desconhecida
 Unrecognized version	Versão não reconhecida
 Unknown platform	Plataforma desconhecida
+Other client	Outro cliente
+Unidentified client	Cliente não identificado
 Could not refresh the Lobby.	Não foi possível atualizar o Lobby.
 That player is no longer in the Lobby.	Esse jogador não está mais no Lobby.
 No friends yet. A friend in a room appears in the game's Join Friends Room list.	Nenhum amigo ainda. Um amigo em uma sala aparece na lista Entrar na sala de amigos do jogo.
@@ -765,6 +767,12 @@ Controller Rumble	Vibração do controle
 Off disables controller vibration.	Desligado desativa a vibração do controle.
 Off disables controller vibration. Applies at the next game start.	Desligado desativa a vibração do controle. Vale a partir do próximo início do jogo.
 Nintendo Controls	Controles Nintendo
+On-screen Controller	Controle na tela
+Show virtual controls during gameplay, even when a physical controller is connected.	Mostra os controles virtuais durante o jogo, mesmo com um controle físico conectado.
+The On-screen Controller setting could not be saved.	Não foi possível salvar a opção Controle na tela.
+Show Settings Button	Mostrar botão de configurações
+The button at the top of the game screen that opens the game menu. When Off, the Android Back gesture or button opens it.	O botão no alto da tela do jogo que abre o menu do jogo. Desligado, o gesto ou o botão Voltar do Android o abre.
+The Show Settings Button setting could not be saved.	Não foi possível salvar a opção Mostrar botão de configurações.
 Swaps Cross with Circle and Square with Triangle on every controller. Menu buttons and button pictures are separate settings.	Troca Cruz com Círculo e Quadrado com Triângulo em todos os controles. Os botões dos menus e as imagens dos botões são opções separadas.
 Swaps Cross with Circle and Square with Triangle on every controller. Japanese Menu Buttons and Controller prompts are separate settings. Applies at the next game start.	Troca Cruz com Círculo e Quadrado com Triângulo em todos os controles. Botões de menu japoneses e Ícones do controle são opções separadas. Vale a partir do próximo início do jogo.
 Skip startup logos and the opening movie and go straight to the title screen	Pula os logos iniciais e o vídeo de abertura e vai direto para a tela de título
@@ -775,6 +783,14 @@ Unlocks all Gallery content while enabled without changing save progress.	Desblo
 Enable Boss Battle	Ativar Batalha de Chefes
 Share Boss Battle Statistics	Compartilhar estatísticas da Batalha de Chefes
 Share Device Diagnostics	Compartilhar diagnósticos do dispositivo
+Quad Rendering	Renderização de quads
+Tessellation	Tesselação
+Geometry Shader	Geometry Shader
+Indexed Triangles (Experimental)	Triângulos indexados (experimental)
+How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles are experimental routes for GPUs that draw some sprites or overlays wrong. Applies at the next game start.	Como o Vulkan desenha as formas de quatro cantos do jogo. Padrão usa tesselação. Geometry Shader e Triângulos indexados são rotas experimentais para GPUs que desenham alguns sprites ou sobreposições incorretamente. Aplica no próximo início do jogo.
+Android Performance Hints	Dicas de desempenho do Android
+Tells Android how much CPU time the game's simulation and rendering threads need each frame, so it can raise or lower CPU clocks. It may reduce stutter or heat on some devices. Applies at the next game start.	Informa ao Android quanto tempo de CPU as threads de simulação e renderização do jogo precisam a cada quadro, para que ele aumente ou reduza a frequência da CPU. Pode reduzir travadas ou aquecimento em alguns dispositivos. Aplica no próximo início do jogo.
+Needs Android 13 or newer.	Requer Android 13 ou mais recente.
 Sends one anonymous report after each game run: Android version, device and SoC model, GPU, graphics driver, RAM size group, display, render resolution, game and app version, frame rate and frame times, memory use, and how the run ended (normal exit, crash, freeze). No account, name, save, log, serial number or other device identifier is sent. Off discards reports not sent yet. Bug reports are separate and always ask first.	Envia um relatório anônimo após cada sessão de jogo: versão do Android, modelo do aparelho e do SoC, GPU, driver gráfico, faixa de RAM, tela, resolução de renderização, versão do jogo e do app, taxa de quadros e tempos de quadro, uso de memória e como a sessão terminou (saída normal, travamento, congelamento). Nenhuma conta, nome, save, log, número de série ou outro identificador do aparelho é enviado. Desligado descarta os relatórios ainda não enviados. Os relatórios de bug são separados e sempre perguntam antes.
 Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the community server, also without Online Play. No save, inventory or name is sent, and these statistics are never shown in public rankings: the Leaderboards come from Online Play. Off discards results not sent yet. Applies at the next game start.	Envia seus resultados da Batalha de Chefes (chefe, classe, nível, dificuldade, resultado, tempo de luta e integridade) ao servidor da comunidade, também sem Jogo Online. Nenhum save, inventário ou nome é enviado, e estas estatísticas nunca aparecem em rankings públicos: os rankings vêm do Jogo Online. Desligado descarta os resultados ainda não enviados. Vale a partir do próximo início do jogo.
 Not available for this build yet: its executable has not been checked.	Ainda não disponível nesta versão: o executável dela ainda não foi verificado.
@@ -1794,6 +1810,214 @@ Searching...	Buscando...
 Percentage of stages played with each class	Porcentagem das fases jogadas com cada classe
 Percentage of characters created for each class	Porcentagem dos personagens criados de cada classe
 MOST CREATED CLASSES	CLASSES MAIS CRIADAS
-Most Played Bosses	Chefes Mais Jogados)PTBR";
+Most Played Bosses	Chefes Mais Jogados
+GPU Driver	Driver de GPU
+Drivers are third-party native code that runs with the game. Import a driver package from a source you trust?	Drivers são código nativo de terceiros executado junto com o jogo. Importar um pacote de driver de uma fonte confiável?
+Automatic (Recommended)	Automático (Recomendado)
+System Driver	Driver do Sistema
+Turnip (Mesa)	Turnip (Mesa)
+Turnip Legacy (Mesa)	Turnip Legacy (Mesa)
+Imported driver	Driver importado
+(incompatible)	(incompatível)
+A GPU driver failed at an earlier start	Um driver de GPU falhou em um início anterior
+The next game start uses:	O próximo início do jogo usa:
+Retry driver	Tentar o driver de novo
+Reading the installed drivers...	Lendo os drivers instalados...
+The installed drivers could not be listed	Não foi possível listar os drivers instalados
+The game chooses its driver automatically until they are.	Até lá, o jogo escolhe o driver automaticamente.
+Device information	Informações do aparelho
+Project information	Informações do projeto
+Android Port	Port Android
+Support the project	Apoie o projeto
+This free, open-source project is developed in my spare time.	Este projeto gratuito e de código aberto é desenvolvido no meu tempo livre.
+Online Play is required to use Friends	É preciso ligar o Jogo Online para usar Amigos
+Online Play is required to use the Lobby	É preciso ligar o Jogo Online para usar o Lobby
+Android	Android
+Import Driver	Importar Driver
+Drivers	Drivers
+More	Mais
+Last game start	Último início do jogo
+Version:	Versão:
+Vendor:	Fornecedor:
+Author:	Autor:
+Library:	Biblioteca:
+Package name:	Nome do pacote:
+Imported	Importado
+Bundled	Incluído
+Android API	API do Android
+Failed at an earlier start:	Falhou em um início anterior:
+Incompatible:	Incompatível:
+Declared by its upstream for this GPU (not validated on this device):	Declarado pelo projeto de origem para esta GPU (não validado neste aparelho):
+Compatibility unknown:	Compatibilidade desconhecida:
+Confirm removal	Confirmar remoção
+Selected	Escolhido
+Use	Usar
+Restore Automatic	Restaurar Automático
+Restore System Driver	Restaurar Driver do Sistema
+Incompatible with this device	Incompatíveis com este aparelho
+Mesa Turnip (Adreno)	Mesa Turnip (Adreno)
+Mesa PanVK (Mali)	Mesa PanVK (Mali)
+Qualcomm (Adreno)	Qualcomm (Adreno)
+System driver	Driver do sistema
+SoC	SoC
+Requested driver	Driver solicitado
+Driver family	Família do driver
+Driver version	Versão do driver
+Driver origin	Origem do driver
+Package SHA-256	SHA-256 do pacote
+Renderer profile	Perfil do renderizador
+Fallback reason	Motivo da alternativa
+Missing features	Recursos ausentes
+Turnip Legacy	Turnip Legacy
+The driver choice applies at the next game start.	A escolha de driver vale a partir do próximo início do jogo.
+The driver will be tried again at the next game start.	O driver será tentado de novo no próximo início do jogo.
+Recommended. Uses Turnip (Mesa) on Adreno 6xx and 7xx with Android 14 or newer, Turnip Legacy (Mesa) on Android 11 to 13 or after Turnip (Mesa) failed, and the system driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the bundled driver shown to work there.	Recomendado. Usa o Turnip (Mesa) em Adreno 6xx e 7xx com Android 14 ou mais novo, o Turnip Legacy (Mesa) no Android 11 a 13 ou depois que o Turnip (Mesa) falhou, e o driver do sistema nos demais casos, Mali inclusive. Em um celular testado com este jogo no qual o driver do sistema falha, usa o driver incluído que comprovadamente funciona nele.
+The Vulkan driver of your phone's own Android system.	O driver Vulkan do próprio sistema Android do seu celular.
+Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.	Driver do Mesa para GPUs Qualcomm Adreno. Não funciona em Mali.
+Mesa's experimental driver for Arm Mali GPUs, used when you choose it or on a phone where Automatic recommends it. Results differ between builds and phones: one can work while another shows a broken picture or stops.	Driver experimental do Mesa para GPUs Arm Mali, usado quando você o escolhe ou em um celular no qual o Automático o recomenda. O resultado muda entre compilações e celulares: um pode funcionar enquanto outro mostra a imagem quebrada ou para.
+Only drivers for your GPU family are offered. A GPU its authors declare is not a GPU tested with this game. The Drivers list shows each driver's details and why one cannot be used.	Só são oferecidos drivers da família da sua GPU. Uma GPU declarada pelos autores não é uma GPU testada com este jogo. A lista Drivers mostra os detalhes de cada driver e por que algum não pode ser usado.
+Packages (.zip or .adpkg.zip in the AdrenoTools layout) are third-party native code: import only from sources you trust. An import never replaces a bundled driver and is used only when you choose it.	Os pacotes (.zip ou .adpkg.zip no formato AdrenoTools) são código nativo de terceiros: importe somente de fontes em que você confia. Uma importação nunca substitui um driver incluído e só é usada quando você a escolhe.
+A driver that fails before the first frame is skipped at the next start, which uses a safe driver until you retry it or choose another. A first frame does not mean a correct picture: under Last game start you can mark its picture as correct or as a problem.	Um driver que falha antes do primeiro quadro é ignorado no início seguinte, que usa um driver seguro até você tentar de novo ou escolher outro. Um primeiro quadro não significa imagem correta: em Último início do jogo você pode marcar a imagem como correta ou com problema.
+For a black or broken picture, capture screen samples at one game start. That start stalls for its first seconds; the log collector downloads the samples.	Para uma imagem preta ou quebrada, capture amostras da tela em um início do jogo. Esse início trava nos primeiros segundos; o coletor de logs baixa as amostras.
+PanVK	PanVK
+Compatibility	Compatibilidade
+Android requirements	Requisitos do Android
+Imported drivers	Drivers importados
+Failure recovery	Recuperação de falhas
+Vulkan in use	Vulkan em uso
+Graphics diagnostics	Diagnóstico gráfico
+Automatic	Automático
+Reported at the last game start:	Informado no último início do jogo:
+Your Android	Seu Android
+Your GPU	Sua GPU
+Last used driver	Último driver usado
+Changes apply on the next game launch	As alterações valem no próximo início do jogo
+Close	Fechar
+Driver imported	Driver importado
+Use this driver	Usar este driver
+(failed)	(falhou)
+The selected driver cannot be used here, so the game will not start. Choose another one.	O driver escolhido não pode ser usado aqui, então o jogo não vai iniciar. Escolha outro.
+Screen	Tela
+Capture next start	Capturar no próximo início
+Graphics diagnostics will be captured at the next game start.	O diagnóstico gráfico será capturado no próximo início do jogo.
+Removed %s.	%s removido.
+Removed %s; the driver choice is Automatic again.	%s removido; a escolha de driver voltou para Automático.
+Driver imported: %s.	Driver importado: %s.
+The driver package was not imported: %s	O pacote de driver não foi importado: %s
+The GPU driver failed at the last game start: %s	O driver de GPU falhou no último início do jogo: %s
+Experimental	Experimental
+GPUs:	GPUs:
+Bundled driver	Driver incluído
+(suggested for this GPU)	(sugerido para esta GPU)
+Suggested for this GPU (experimental, chosen by you):	Sugerido para esta GPU (experimental, escolha sua):
+GPU memory mode	Modo de memória da GPU
+GPU memory modes:	Modos de memória da GPU:
+This driver uses SYSMEM on this GPU.	Este driver usa SYSMEM nesta GPU.
+GPU Memory Mode	Modo de memória da GPU
+GMEM (GPU Internal Memory)	GMEM (Memória interna da GPU)
+SYSMEM (System Memory)	SYSMEM (Memória do sistema)
+Automatic: chooses the appropriate rendering memory mode for your GPU and driver.	Automático: escolhe o modo de memória de renderização adequado para a sua GPU e o seu driver.
+GMEM: uses the GPU's internal memory and may improve performance.	GMEM: usa a memória interna da GPU e pode melhorar o desempenho.
+SYSMEM: uses system memory and may prevent graphics issues with some drivers.	SYSMEM: usa a memória do sistema e pode evitar problemas gráficos em alguns drivers.
+(picture OK)	(imagem correta)
+(picture problem)	(imagem com problema)
+Picture at the last start	Imagem do último início
+Marked correct	Marcada como correta
+Marked as a problem	Marcada com problema
+Not marked	Não marcada
+Correct	Correta
+Problem	Problema
+Automatic uses it on this device:	O Automático o usa neste aparelho:
+The picture rating was removed.	A avaliação da imagem foi removida.
+Marked as showing a correct picture.	Marcado como imagem correta.
+Marked as showing a picture problem.	Marcado como imagem com problema.
+Install Game	Instalar Jogo
+(update)	(atualização)
+This update needs its base game. Install the base game first, then the update.	Esta atualização precisa do jogo base. Instale primeiro o jogo base e depois a atualização.
+This version is already installed in %s.	Esta versão já está instalada em %s.
+Keep Installation	Manter Instalação
+Reinstall	Reinstalar
+Installation Location	Local de Instalação
+Installed versions stay together, so this goes to %s. Use Move Game Installation to change it.	As versões instaladas ficam juntas, então esta vai para %s. Use Mover Instalação do Jogo para mudar.
+Your default location, %s, cannot take this installation.	Seu local padrão, %s, não comporta esta instalação.
+Your default location is not available right now.	Seu local padrão não está disponível no momento.
+Internal storage does not have enough free space, so %s is selected.	O armazenamento interno não tem espaço livre suficiente, então %s foi selecionado.
+No storage is available.	Nenhum armazenamento está disponível.
+Required space	Espaço necessário
+More space needed	Espaço adicional necessário
+Space remaining after installation	Espaço restante após a instalação
+A game file is 4 GB or larger and this storage uses FAT32, which cannot hold it. Choose another location.	Um arquivo do jogo tem 4 GB ou mais e este armazenamento usa FAT32, que não comporta esse arquivo. Escolha outro local.
+Your saves and settings will remain on internal storage	Seus saves e configurações continuarão no armazenamento interno
+Game files are kept in a folder managed by the app and are normally removed when the app is uninstalled.	Os arquivos do jogo ficam em uma pasta gerenciada pelo app e normalmente são removidos quando o app é desinstalado.
+Recommended	Recomendado
+Removable storage	Armazenamento removível
+Read-only	Somente leitura
+Cannot hold a game file of 4 GB or more (FAT32)	Não comporta um arquivo do jogo de 4 GB ou mais (FAT32)
+%s more space needed	Faltam %s de espaço
+%s free	%s livres
+%s used	%s usados
+of %s	de %s
+Internal Storage	Armazenamento Interno
+SD Card	Cartão SD
+USB Storage	Armazenamento USB
+Removable Storage	Armazenamento Removível
+Ask every time	Perguntar sempre
+Saved storage (not available now)	Armazenamento salvo (indisponível agora)
+Default Installation Location	Local de Instalação Padrão
+Selected first for new installations. Every installation still asks.	Selecionado primeiro em novas instalações. Cada instalação ainda pergunta.
+Game Storage	Armazenamento do Jogo
+unavailable	indisponível
+Calculating...	Calculando...
+Installed game size	Tamanho do jogo instalado
+Available space	Espaço disponível
+Move Game Installation	Mover Instalação do Jogo
+Moves every installed version together, without the original package. Your saves and settings stay on internal storage.	Move todas as versões instaladas juntas, sem o pacote original. Seus saves e configurações ficam no armazenamento interno.
+Move...	Mover...
+An earlier move was interrupted. It is finished when its storage is available.	Uma transferência anterior foi interrompida. Ela será concluída quando o armazenamento estiver disponível.
+To	Para
+No other storage is available.	Nenhum outro armazenamento está disponível.
+Game size	Tamanho do jogo
+The game stays where it is until the copy is complete and verified.	O jogo permanece onde está até a cópia ser concluída e verificada.
+Move Game	Mover Jogo
+Change Location	Alterar Local
+The storage at the game's location does not hold this game installation.	O armazenamento no local do jogo não contém esta instalação do jogo.
+The game storage setting cannot be read.	A configuração do armazenamento do jogo não pode ser lida.
+The SD card containing your game installation is not available.	O cartão SD com a instalação do jogo não está disponível.
+The storage containing your game installation is not available.	O armazenamento com a instalação do jogo não está disponível.
+Your saves and settings remain on internal storage	Seus saves e configurações continuam no armazenamento interno
+Game storage unavailable	Armazenamento do jogo indisponível
+Preparing the move	Preparando a transferência
+Copying the game files	Copiando os arquivos do jogo
+Verifying the copy	Verificando a cópia
+Activating the new location	Ativando o novo local
+Removing the old copy	Removendo a cópia antiga
+about %s left	cerca de %s restantes
+Checking game storage...	Verificando o armazenamento do jogo...
+Reading the selected game...	Lendo o jogo selecionado...
+Reading the selected folder...	Lendo a pasta selecionada...
+This game cannot be installed	Este jogo não pode ser instalado
+The selected storage cannot be used.	O armazenamento selecionado não pode ser usado.
+Choose the game folder again.	Escolha a pasta do jogo novamente.
+Game installation moved.	Instalação do jogo movida.
+Game installation moved. The old copy is removed when its storage is available.	Instalação do jogo movida. A cópia antiga será removida quando seu armazenamento estiver disponível.
+Move cancelled. The game stays where it was.	Transferência cancelada. O jogo permanece onde estava.
+Not enough free space on the destination. The game stays where it was.	Não há espaço livre suficiente no destino. O jogo permanece onde estava.
+The destination cannot hold a game file of 4 GB or more (FAT32). The game stays where it was.	O destino não comporta um arquivo do jogo de 4 GB ou mais (FAT32). O jogo permanece onde estava.
+The storage became unavailable. The game stays where it was.	O armazenamento ficou indisponível. O jogo permanece onde estava.
+Finish the current operation before moving the game.	Conclua a operação atual antes de mover o jogo.
+The move failed. The game stays where it was.	A transferência falhou. O jogo permanece onde estava.
+Install Again...	Instalar novamente...
+The game files on the missing storage cannot be moved while it is absent. To play now, install the game again from its package or folder and choose the new location before anything is written.	Os arquivos do jogo no armazenamento ausente não podem ser transferidos enquanto ele estiver ausente. Para jogar agora, instale o jogo novamente a partir do pacote ou da pasta e escolha o novo local antes que qualquer coisa seja gravada.
+The installation on the missing storage is not deleted. It stays the active one until the new installation is complete, and you can remove it later when that storage is back.	A instalação no armazenamento ausente não é excluída. Ela continua sendo a ativa até que a nova instalação seja concluída, e você poderá removê-la depois, quando esse armazenamento voltar.
+The installation on %s is kept and is not transferred. You can remove it when that storage is available again.	A instalação em %s é mantida e não é transferida. Você poderá removê-la quando esse armazenamento estiver disponível novamente.
+An earlier installation is kept on %s, which is not available. It can be removed when that storage is back.	Uma instalação anterior é mantida em %s, que não está disponível. Ela poderá ser removida quando esse armazenamento voltar.
+An earlier installation is kept on %s. Removing it frees its space; your saves and settings are not affected.	Uma instalação anterior é mantida em %s. Removê-la libera o espaço ocupado; seus saves e configurações não são afetados.
+Remove the old copy of the game?	Remover a cópia antiga do jogo?
+Old game copy	Cópia antiga do jogo
+Remove...	Remover...
+Remove Old Copy	Remover cópia antiga
+Old copy removed.	Cópia antiga removida.
+The old copy could not be removed.	Não foi possível remover a cópia antiga.
+Removing the old copy...	Removendo a cópia antiga...)PTBR";
 
 } // namespace dcp::localization

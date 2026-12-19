@@ -5,8 +5,10 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ApplicationExitInfo;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.AssetManager;
 import android.graphics.Color;
@@ -14,10 +16,15 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
+import android.os.StatFs;
 import android.os.SystemClock;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Display;
@@ -46,6 +53,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -62,6 +70,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     private static final int REQUEST_TOOLS = 2;
     private static final int REQUEST_PICK_PACKAGE = 3;
     private static final int REQUEST_PICK_FOLDER = 4;
+    private static final int REQUEST_PICK_DRIVER = 5;
     // The poll may still see the field active for a frame after Hide keyboard ended its edit.
     private static final long KEYBOARD_HIDE_GRACE_MS = 400;
     private static final long KEYBOARD_POLL_MS = 150;
@@ -80,7 +89,13 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable keyboardPoll = this::pollKeyboard;
     private final ExecutorService copier = Executors.newSingleThreadExecutor();
+    // Volume listings are quick and must not wait behind a folder copy.
+    private final ExecutorService lister = Executors.newSingleThreadExecutor();
     private volatile GameImporter copying;
+    // The folder listed for the Install Game confirmation; copied once the launcher names the storage.
+    private volatile GameImporter.Scanned scanned;
+    private boolean mediaRegistered;
+    private boolean keepScreenOn;
     private android.app.AlertDialog linkError;
     private LauncherSurface surface;
     private TextView message;
@@ -94,8 +109,8 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     private boolean running;
     private boolean keyboardShown;
     private int keyboardCovers;
-    private float hatX;
-    private float hatY;
+    private final PadAxis padX = new PadAxis();
+    private final PadAxis padY = new PadAxis();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -164,7 +179,96 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
         ready = true;
         surface.getHolder().addCallback(this);
+        watchStorage();
         startLauncher();
+    }
+
+    /** Storage mounted or removed: the launcher gets a new listing and checks the game's location again. */
+    private void watchStorage() {
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_MEDIA_MOUNTED);
+        filter.addAction(Intent.ACTION_MEDIA_EJECT);
+        filter.addAction(Intent.ACTION_MEDIA_UNMOUNTED);
+        filter.addAction(Intent.ACTION_MEDIA_REMOVED);
+        filter.addAction(Intent.ACTION_MEDIA_BAD_REMOVAL);
+        filter.addDataScheme("file");
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(mediaReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(mediaReceiver, filter);
+        mediaRegistered = true;
+    }
+
+    private final BroadcastReceiver mediaReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            NativeWorkerService.mark(log, "launcher: storage " + intent.getAction());
+            lister.execute(LauncherActivity.this::sendVolumes);
+        }
+    };
+
+    /** Internal storage and each mounted secondary volume's app folder; never a broad storage permission. */
+    private void sendVolumes() {
+        List<StorageVolumes.Entry> entries = new ArrayList<>();
+        File files = getFilesDir();
+        long[] internal = space(files);
+        entries.add(StorageVolumes.internal(internal[0], internal[1], files.getAbsolutePath()));
+        StorageManager manager = getSystemService(StorageManager.class);
+        for (File dir : getExternalFilesDirs(null)) {
+            if (dir == null || manager == null) continue;
+            StorageVolume volume = manager.getStorageVolume(dir);
+            if (volume == null) continue;
+            long[] room = space(dir);
+            entries.add(StorageVolumes.external(volume.getUuid(), volume.isPrimary(), volume.isEmulated(),
+                    volume.isRemovable(), Environment.getExternalStorageState(dir), dir.canWrite(), room[0], room[1],
+                    dir.getAbsolutePath(), volume.getDescription(this)));
+        }
+        List<StorageVolumes.Entry> listed = StorageVolumes.unique(entries);
+        StringBuilder kinds = new StringBuilder();
+        for (StorageVolumes.Entry entry : listed) kinds.append(kinds.length() == 0 ? "" : ", ").append(entry.kind)
+                .append(entry.writable ? "" : " (read-only)");
+        NativeWorkerService.mark(log, "launcher: game storage volumes: " + kinds);
+        NativeBridge.nativeLauncherVolumes(StorageVolumes.format(listed));
+    }
+
+    private static long[] space(File dir) {
+        try {
+            StatFs stat = new StatFs(dir.getAbsolutePath());
+            return new long[] {stat.getTotalBytes(), stat.getAvailableBytes()};
+        } catch (IllegalArgumentException e) {
+            return new long[] {0, 0};
+        }
+    }
+
+    /** A copy request's folder, when it is the game folder or a game storage folder of a listed volume. */
+    private File storageRoot(String path) {
+        try {
+            File root = new File(path).getCanonicalFile();
+            List<File> appDirs = new ArrayList<>();
+            for (File dir : getExternalFilesDirs(null)) if (dir != null) appDirs.add(dir.getCanonicalFile());
+            File game = GameImporter.gameDir(getFilesDir()).getCanonicalFile();
+            return root.isDirectory() && StorageVolumes.managedRoot(root, game, appDirs) ? root : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private void storageRequest(String request) {
+        if (request.equals("volumes")) {
+            lister.execute(this::sendVolumes);
+            return;
+        }
+        GameImporter.Scanned folder = scanned;
+        scanned = null;
+        if (request.equals("forget")) return;
+        if (!request.startsWith("copy\t")) return;
+        File root = storageRoot(request.substring(5));
+        if (folder == null || root == null) {
+            NativeWorkerService.mark(log, "launcher: folder copy refused (" + (folder == null ? "no folder listed"
+                    : "not a game storage folder") + ")");
+            NativeBridge.nativeLauncherPickEnded(false, folder == null ? "Choose the game folder again."
+                    : "The selected storage cannot be used.");
+            return;
+        }
+        copyScanned(folder, root);
     }
 
     private int dp(int value) {
@@ -187,6 +291,10 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
 
     private File logDir() {
         return new File(getFilesDir(), "logs");
+    }
+
+    private void copyLogsInBackground() {
+        new Thread(() -> LogCopies.all(this), "dcp-log-copy").start();
     }
 
     private String gamePath() {
@@ -231,7 +339,17 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     }
 
     private void sendLayout() {
-        if (ready) NativeBridge.nativeLauncherLayout(keyboardCovers, getResources().getDisplayMetrics().density);
+        if (ready) {
+            NativeBridge.nativeLauncherLayout(keyboardCovers, getResources().getDisplayMetrics().density,
+                    getResources().getConfiguration().fontScale);
+        }
+    }
+
+    // Rotation and font size changes keep this activity, so the launcher's unsaved settings survive them.
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        sendLayout();
     }
 
     private void startLauncher() {
@@ -243,6 +361,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         String base = basePath();
         NativeWorkerService.mark(log, "BEGIN launcher");
         new Thread(null, () -> {
+            sendVolumes();
             int result = NativeBridge.nativeLauncherRun(game, base);
             NativeWorkerService.mark(log, "END launcher (" + result + ")");
             runOnUiThread(() -> launcherClosed(result));
@@ -252,6 +371,8 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
 
     private void launcherClosed(int result) {
         running = false;
+        scanned = null;
+        screenOn(false);
         showKeyboard(false);
         if (isFinishing() || isDestroyed()) return;
         File files = getFilesDir();
@@ -294,6 +415,13 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         super.onActivityResult(request, result, data);
         if (request == REQUEST_TOOLS) {
             toolsClosed();
+            copyLogsInBackground();
+            return;
+        }
+        if (request == REQUEST_PICK_DRIVER) {
+            Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+            if (uri == null) driverResult(true, "");
+            else copier.execute(() -> importDriver(uri));
             return;
         }
         if (request == REQUEST_PICK_PACKAGE || request == REQUEST_PICK_FOLDER) {
@@ -341,10 +469,49 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
         long seconds = started > 0 ? ((exit != null && exit.timestamp > 0 ? exit.timestamp : System.currentTimeMillis())
                 - started) / 1000 : -1;
+        settleDriver(new DriverHealth.Ending(pid, !clean, SessionOutcome.killed(exit), endingText(gameResult, exit)));
         if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, clean, gameResult, seconds))) {
             queueReport(game, started, exit, clean, gameResult, seconds, display);
             sendReports();
         }
+        LogCopies.all(this);
+    }
+
+    private static String endingText(String gameResult, SessionOutcome.Exit exit) {
+        StringBuilder text = new StringBuilder(gameResult == null ? "" : gameResult);
+        if (exit != null) {
+            text.append('\n').append(exit.description);
+            if (exit.reason == SessionOutcome.REASON_CRASH_NATIVE && exit.trace != null) {
+                text.append('\n').append(SessionOutcome.tombstoneSummary(exit.trace));
+            }
+        }
+        return text.toString();
+    }
+
+    /**
+     * A start that ended before its driver presented a frame: a fatal GPU stop, a crash, a timeout or an error marks the
+     * driver as failed, so the next start uses a safe one; a kill from outside alone does not. The player's choice is
+     * never rewritten; the launcher shows why.
+     */
+    private void settleDriver(DriverHealth.Ending ending) {
+        try {
+            String failure = DriverHealth.settle(VulkanDriverStore.root(this), ending, this::alive,
+                    System.currentTimeMillis());
+            if (failure == null) return;
+            NativeWorkerService.mark(log, "Vulkan driver: failed start recorded: " + failure);
+            copier.execute(() -> driverResult(false, "The GPU driver failed at the last game start: " + failure));
+        } catch (IOException | RuntimeException e) {
+            NativeWorkerService.mark(log, "Vulkan driver: start record not read (" + e.getMessage() + ")");
+        }
+    }
+
+    private boolean alive(int pid) {
+        if (pid == Process.myPid()) return true;
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        List<ActivityManager.RunningAppProcessInfo> running = manager == null ? null : manager.getRunningAppProcesses();
+        if (running == null) return new File("/proc/" + pid).exists();
+        for (ActivityManager.RunningAppProcessInfo info : running) if (info.pid == pid) return true;
+        return false;
     }
 
     /** True only for the call that wrote it: a session's outcome, and so its report, is recorded once. */
@@ -422,10 +589,14 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
                 if (exit == null) continue;
                 long seconds = started > 0 && exit.timestamp > started ? (exit.timestamp - started) / 1000 : -1;
                 String result = "unknown (the launcher was not running when the game ended)";
+                settleDriver(new DriverHealth.Ending(exit.pid, exit.reason != SessionOutcome.REASON_EXIT_SELF
+                        || exit.status != 0, SessionOutcome.killed(exit), endingText(result, exit)));
                 if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, false, result, seconds)))
                     queueReport(game, started, exit, false, result, seconds, display);
             }
+            settleDriver(null);
             sendReports();
+            LogCopies.all(this);
         }, "dcp-session-recovery").start();
     }
 
@@ -508,7 +679,62 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
         GameImporter importer = copying;
         if (importer != null && NativeBridge.nativeLauncherPickCancelRequested()) importer.cancel();
+        String storage = NativeBridge.nativeLauncherTakeStorageRequest();
+        if (storage != null) storageRequest(storage);
+        screenOn(copying != null || NativeBridge.nativeLauncherBusy());
         openRequestedLink();
+        String driver = NativeBridge.nativeLauncherTakeDriverCommand();
+        if (driver != null) driverCommand(driver);
+    }
+
+    /** The GPU Driver section: the picker opens here, everything else runs off the UI thread. */
+    private void driverCommand(String command) {
+        NativeWorkerService.mark(log, "launcher: GPU driver command " + command);
+        if (!command.equals("import")) {
+            copier.execute(() -> {
+                try {
+                    driverResult(true, VulkanDriverStore.command(this, command));
+                } catch (IOException | RuntimeException | LinkageError e) {
+                    driverResult(false, e.getMessage());
+                }
+            });
+            return;
+        }
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*"), REQUEST_PICK_DRIVER);
+        } catch (ActivityNotFoundException e) {
+            driverResult(false, "No file picker is available on this device.");
+        }
+    }
+
+    private void importDriver(Uri uri) {
+        try {
+            DriverPackage.Installed pkg = VulkanDriverStore.importPackage(this, uri);
+            NativeWorkerService.mark(log, "Vulkan driver: imported " + pkg.name + " " + pkg.version + " ("
+                    + pkg.family().key + ", " + pkg.library + ", package sha256 " + pkg.packageSha() + ")");
+            driverResult(true, "Driver imported: " + pkg.name + " " + pkg.version + ".", pkg.id());
+        } catch (DriverPackage.Rejected e) {
+            NativeWorkerService.mark(log, "Vulkan driver: import refused (" + e.failure + "): " + e.getMessage());
+            driverResult(false, "The driver package was not imported: " + e.getMessage());
+        }
+    }
+
+    /** Applies the choice again in this process, which never loads Vulkan, so the launcher shows the next start's driver. */
+    private void driverResult(boolean ok, String message) {
+        driverResult(ok, message, null);
+    }
+
+    private void driverResult(boolean ok, String message, String importedId) {
+        String catalog = "";
+        try {
+            VulkanDriverStore.Applied applied = VulkanDriverStore.applied(this);
+            catalog = DriverCatalog.withImport(applied.catalog, importedId);
+            NativeWorkerService.mark(log, "Vulkan driver: " + applied.result);
+        } catch (RuntimeException | UnsatisfiedLinkError e) {
+            NativeWorkerService.mark(log, "Vulkan driver: catalog not refreshed (" + e + ")");
+        }
+        NativeBridge.nativeLauncherDriverResult(ok, message == null ? "" : message, catalog);
     }
 
     private void openRequestedLink() {
@@ -554,22 +780,54 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         }
     }
 
-    /** A folder has no path the installer can read: it is copied into the app first, and installed from there. */
+    /**
+     * A folder has no path the installer can read. It is listed first for the Install Game confirmation, then copied
+     * into the chosen game storage and installed from there.
+     */
     private void pickedFolder(Uri tree) {
+        GameImporter importer = new GameImporter(getContentResolver(), getFilesDir(), progress -> {});
+        copying = importer;
+        scanned = null;
+        NativeBridge.nativeLauncherPickProgress(0, 0);
+        NativeWorkerService.mark(log, "launcher: folder chosen with the Android picker, listing it");
+        copier.execute(() -> {
+            String[] failure = {""};
+            GameImporter.Scanned folder = importer.scanFolder(tree, failure);
+            copying = null;
+            NativeWorkerService.mark(log, "launcher: folder listing " + (folder != null ? "ready, " + folder.payload
+                    + " bytes" : failure[0].isEmpty() ? "cancelled" : "failed: " + failure[0]));
+            if (folder == null) {
+                NativeBridge.nativeLauncherPickEnded(failure[0].isEmpty(), failure[0]);
+                return;
+            }
+            scanned = folder;
+            NativeBridge.nativeLauncherPickFolderScanned(folder.sfo, folder.payload, folder.largest);
+        });
+    }
+
+    private void copyScanned(GameImporter.Scanned folder, File root) {
         GameImporter importer = new GameImporter(getContentResolver(), getFilesDir(),
                 progress -> NativeBridge.nativeLauncherPickProgress(progress.done(), progress.total()));
         copying = importer;
-        NativeBridge.nativeLauncherPickProgress(0, 0);
-        NativeWorkerService.mark(log, "launcher: folder chosen with the Android picker, copying it into the app");
+        NativeBridge.nativeLauncherPickProgress(0, folder.payload);
+        NativeWorkerService.mark(log, "launcher: copying the chosen folder into the game storage");
         copier.execute(() -> {
             String[] failure = {""};
-            File copy = importer.copyFolder(tree, failure);
+            File copy = importer.copyScanned(folder, root, failure);
             copying = null;
             NativeWorkerService.mark(log, "launcher: folder copy " + (copy != null ? "ready"
                     : failure[0].isEmpty() ? "cancelled" : "failed: " + failure[0]));
             if (copy != null) NativeBridge.nativeLauncherPickFolder(copy.getAbsolutePath());
             else NativeBridge.nativeLauncherPickEnded(failure[0].isEmpty(), failure[0]);
         });
+    }
+
+    /** Installing or moving the game keeps the screen on, so the system does not suspend the copy. */
+    private void screenOn(boolean on) {
+        if (on == keepScreenOn) return;
+        keepScreenOn = on;
+        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     private void show(String text) {
@@ -739,19 +997,17 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         return super.dispatchKeyEvent(event);
     }
 
-    /** Most gamepads send the D-pad as hat axes: each new direction is one navigation step. */
+    /** Most gamepads send the D-pad as hat axes, not key events. */
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
         if (!ready || !running || (event.getSource() & InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK
                 || event.getAction() != MotionEvent.ACTION_MOVE) {
             return super.onGenericMotionEvent(event);
         }
-        float x = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_X));
-        float y = Math.round(event.getAxisValue(MotionEvent.AXIS_HAT_Y));
-        if (x != hatX && x != 0) NativeBridge.nativeLauncherKey(x < 0 ? NativeBridge.LAUNCHER_PAD_LEFT : NativeBridge.LAUNCHER_PAD_RIGHT);
-        if (y != hatY && y != 0) NativeBridge.nativeLauncherKey(y < 0 ? NativeBridge.LAUNCHER_PAD_UP : NativeBridge.LAUNCHER_PAD_DOWN);
-        hatX = x;
-        hatY = y;
+        int x = padX.step(event.getAxisValue(MotionEvent.AXIS_HAT_X), event.getAxisValue(MotionEvent.AXIS_X));
+        int y = padY.step(event.getAxisValue(MotionEvent.AXIS_HAT_Y), event.getAxisValue(MotionEvent.AXIS_Y));
+        if (x != 0) NativeBridge.nativeLauncherKey(x < 0 ? NativeBridge.LAUNCHER_PAD_LEFT : NativeBridge.LAUNCHER_PAD_RIGHT);
+        if (y != 0) NativeBridge.nativeLauncherKey(y < 0 ? NativeBridge.LAUNCHER_PAD_UP : NativeBridge.LAUNCHER_PAD_DOWN);
         return true;
     }
 
@@ -771,12 +1027,21 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        copyLogsInBackground();
+    }
+
+    @Override
     protected void onDestroy() {
         main.removeCallbacks(keyboardPoll);
         if (linkError != null) linkError.dismiss();
         GameImporter importer = copying;
         if (importer != null) importer.cancel();
+        if (mediaRegistered) unregisterReceiver(mediaReceiver);
+        mediaRegistered = false;
         copier.shutdown();
+        lister.shutdown();
         if (ready && running) NativeBridge.nativeLauncherQuit();
         super.onDestroy();
     }

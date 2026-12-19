@@ -42,11 +42,15 @@ final class NativeBridge {
     static native String nativeMemorySelfTest();
     /**
      * This process's Vulkan driver (VulkanDriverStore); before any Vulkan use. The reason of the choice, prefixed with
-     * "NOT APPLIED: " when the process already loaded a driver from another selection.
+     * "NOT APPLIED: " when the process already loaded a driver from another selection. Under Automatic a non-empty
+     * {@code recommendation} says why {@code extra} is recommended for this device (DriverRecommendation).
+     * {@code memoryMode} is the player's "sysmem" or "gmem", empty for Automatic.
      */
-    static native String nativeVulkanDriver(String request, String hookDir, String[] bundled, String generations,
-            String[] imported);
+    static native String nativeVulkanDriver(String request, String hookDir, String healthDir, String blocked,
+            String[] bundled, String[] legacy, String[] custom, String[] extra, String recommendation, String memoryMode);
     static native String nativeVulkanDriverReport();
+    /** key=value lines naming the driver this process loads or loaded (vulkan_driver.h). */
+    static native String nativeVulkanDriverIdentity();
     /** A gamepad key of an input device; true when it maps to a PS4 button. */
     static native boolean nativePadKey(int device, int keyCode, boolean down);
     static native void nativePadAxes(int device, float lx, float ly, float rx, float ry, float l2, float r2, float hatX,
@@ -160,6 +164,8 @@ final class NativeBridge {
     static native boolean nativeShareDeviceDiagnostics(String gameDir);
     /** Sends the queued {@link DeviceReport}s in the background, or discards them with sharing off. */
     static native void nativeSendDeviceReports(String gameDir);
+    /** The Bug Report's privacy filter over whole log lines; null when it failed. */
+    static native byte[] nativeScrubLog(byte[] lines, String gameDir);
     /** The launcher's surface, or null after surfaceDestroyed; false when it did not let go in time. */
     static native boolean nativeLauncherSurface(Surface surface);
     /** action 0 down, 1 move, 2 up, 3 cancel; x and y from 0 to 1 across the surface. */
@@ -202,10 +208,24 @@ final class NativeBridge {
     static native void nativeLauncherPickEnded(boolean cancelled, String detail);
     /** True once after the launcher's Cancel while a chosen folder is copied. */
     static native boolean nativeLauncherPickCancelRequested();
+    /** A command of the launcher's GPU Driver section (VulkanDriverStore.command, or "import"), once; null when none. */
+    static native String nativeLauncherTakeDriverCommand();
+    /** A driver command's answer: {@code message} in English (the launcher translates it) and the refreshed catalog. */
+    static native void nativeLauncherDriverResult(boolean ok, String message, String catalog);
+    /** A chosen folder, listed but not copied, waiting for the launcher's Install Game confirmation. */
+    static native void nativeLauncherPickFolderScanned(byte[] sfo, long payload, long largest);
+    /** The volumes the game can be installed on (StorageVolumes.format), at start and as storage comes and goes. */
+    static native void nativeLauncherVolumes(String text);
+    /** The launcher's next storage request, once: "volumes", "copy\t<root>" or "forget"; null when none. */
+    static native String nativeLauncherTakeStorageRequest();
+    /** True while the launcher installs or moves the game: the screen stays on. */
+    static native boolean nativeLauncherBusy();
+    /** The active game storage folder (prepared/ and image/ live in it); "" while its storage is absent. */
+    static native String nativeGameStorageRoot(String gameDir);
     static final int LAUNCHER_ACTION_IMPORT_PKG = 1;
     static final int LAUNCHER_ACTION_IMPORT_FOLDER = 2;
     static final int LAUNCHER_ACTION_RECOVERY = 3;
 
-    /** The surface pixels the system keyboard covers (0 when hidden) and the display density, for the launcher. */
-    static native void nativeLauncherLayout(int keyboardCovers, float density);
+    /** The surface pixels the system keyboard covers (0 when hidden), the display density and the system font scale. */
+    static native void nativeLauncherLayout(int keyboardCovers, float density, float fontScale);
 }

@@ -150,8 +150,10 @@ add_custom_command(OUTPUT ${DCP_PTBR_VISUAL_SOURCE}
     COMMENT "Embedding the pt-BR visual patches")
 target_sources(dcp_launcher_core PRIVATE ${DCP_PTBR_VISUAL_SOURCE})
 
-# The sidebar's page icons (assets/launcher/icons/*.svg) as a table of byte arrays, page_icons.cpp.
-file(GLOB DCP_PAGE_ICONS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/launcher/icons/*.svg)
+# The sidebar's page icons (assets/launcher/icons/*.svg) as a table of byte arrays, page_icons.cpp, with the application
+# icon, which the Online lists show beside this project's players.
+file(GLOB DCP_PAGE_ICONS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/launcher/icons/*.svg
+     ${PROJECT_SOURCE_DIR}/packaging/icons/app-icon.svg)
 list(SORT DCP_PAGE_ICONS)
 set(DCP_PAGE_ICON_LIST ${CMAKE_BINARY_DIR}/generated/page_icons.txt)
 file(CONFIGURE OUTPUT ${DCP_PAGE_ICON_LIST} CONTENT "${DCP_PAGE_ICONS}")
@@ -180,8 +182,8 @@ add_custom_command(OUTPUT ${DCP_SPIDER_PATCH_SOURCE}
     DEPENDS ${DCP_SPIDER_PATCH} ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
     COMMENT "Embedding prompts/arachnophobia-spider.dcpx")
 
-add_library(dcp_launcher STATIC controller_assignment.cpp home_page.cpp host.cpp incident_page.cpp launcher.cpp leaderboard_page.cpp integrity_badge.cpp my_reports.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
-    editor_page.cpp editor_inventory.cpp game_install_ui.cpp mobile_dialog.cpp save_page.cpp
+add_library(dcp_launcher STATIC controller_assignment.cpp home_page.cpp host.cpp incident_page.cpp launcher.cpp leaderboard_page.cpp integrity_badge.cpp my_reports.cpp online_lists.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
+    editor_page.cpp editor_inventory.cpp game_install_ui.cpp launcher_input.cpp mobile_dialog.cpp save_page.cpp
     updater/github_release.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_job.cpp updater/update_paths.cpp updater/update_platform.cpp
     updater/update_ui.cpp updater/update_zip.cpp updater/version.cpp
@@ -238,10 +240,12 @@ set_target_properties(trg_launcher_headless PROPERTIES CXX_STANDARD 17 CXX_STAND
 
 # Focused tests with synthetic data and temporary folders (tools\test.ps1); not part of the default build.
 add_executable(dcp-launcher-tests EXCLUDE_FROM_ALL ../tests/launcher_tests.cpp ${DCP_LOG_SOURCES}
-    ../gpu/shim/dcp_settings.cpp ../gpu/shim/dcp_png.cpp ${PROJECT_SOURCE_DIR}/src/exit_game_text.c leaderboard_page.cpp integrity_badge.cpp controller_assignment.cpp)
+    ../gpu/shim/dcp_settings.cpp ../gpu/shim/dcp_png.cpp ${PROJECT_SOURCE_DIR}/src/exit_game_text.c leaderboard_page.cpp integrity_badge.cpp controller_assignment.cpp
+    android_driver_page.cpp android_storage_page.cpp ${PROJECT_SOURCE_DIR}/android/native/game_storage.cpp
+    mobile_dialog.cpp online_lists.cpp online_page.cpp launcher_input.cpp)
 target_compile_definitions(dcp-launcher-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
-target_link_libraries(dcp-launcher-tests PRIVATE dcp_launcher_core trg_launcher_headless PNG::PNG)
-target_include_directories(dcp-launcher-tests PRIVATE ${PROJECT_SOURCE_DIR}/gpu/shim)
+target_link_libraries(dcp-launcher-tests PRIVATE dcp_launcher_core dcp_imgui_sdl trg_launcher_headless PNG::PNG)
+target_include_directories(dcp-launcher-tests PRIVATE ${PROJECT_SOURCE_DIR}/gpu/shim ${PROJECT_SOURCE_DIR}/android/native)
 set_target_properties(dcp-launcher-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-launcher-tests PRIVATE -Wall -Wextra)
 
@@ -379,7 +383,7 @@ set_target_properties(dcp-appearance-online-tests PROPERTIES CXX_STANDARD 20 CXX
 target_compile_options(dcp-appearance-online-tests PRIVATE -Wall -Wextra)
 
 # Character Integrity: online_integrity.dat, the Editor classification and the character_overrides.dat backfill.
-add_executable(dcp-character-integrity-tests EXCLUDE_FROM_ALL ../tests/character_integrity_tests.cpp)
+add_executable(dcp-character-integrity-tests EXCLUDE_FROM_ALL ../tests/character_integrity_tests.cpp ../tests/cxx_exception_capture.cpp)
 target_link_libraries(dcp-character-integrity-tests PRIVATE dcp_launcher_core)
 set_target_properties(dcp-character-integrity-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-character-integrity-tests PRIVATE -Wall -Wextra)
@@ -401,7 +405,8 @@ target_compile_options(dcp-game-install-tests PRIVATE -Wall -Wextra)
 
 # The Android game installation (android/native/install_session.cpp) over the desktop installer: stages, metadata of
 # every build, invalid packages, descriptors and 64-bit sizes, cancellation and failures that keep the installed game.
-set(DCP_ANDROID_INSTALL_TEST_SOURCES ../tests/android_install_tests.cpp
+set(DCP_ANDROID_INSTALL_TEST_SOURCES ../tests/android_install_tests.cpp ../tests/android_storage_tests.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/game_storage.cpp
     ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
     ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp updater/update_paths.cpp)
 if (NOT WIN32)
@@ -418,7 +423,7 @@ target_compile_options(dcp-android-install-tests PRIVATE -Wall -Wextra)
 # Package unpacking (pkg_extract.cpp, pkg_xts.h) over a synthetic fake package: AES-XTS against the earlier algorithm,
 # byte-identical output in the pipelined and sequential forms, cancellation, failures, statistics and timings.
 add_executable(dcp-pkg-extract-tests EXCLUDE_FROM_ALL ../tests/pkg_extract_tests.cpp
-    ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
+    ${PROJECT_SOURCE_DIR}/android/native/game_storage.cpp ${PROJECT_SOURCE_DIR}/android/native/install_benchmark.cpp
     ${PROJECT_SOURCE_DIR}/android/native/install_session.cpp)
 target_include_directories(dcp-pkg-extract-tests PRIVATE ${PROJECT_SOURCE_DIR}/android/native)
 target_link_libraries(dcp-pkg-extract-tests PRIVATE dcp_launcher_core)

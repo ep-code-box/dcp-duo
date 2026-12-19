@@ -32,6 +32,7 @@
 #include <string>
 #include <thread>
 
+#include <SDL3/SDL.h>
 #include <SDL3/SDL_filesystem.h>
 #include <unistd.h>
 #include <utility>
@@ -54,7 +55,11 @@
 #include "dcp_settings.h"
 #include "dcp_vulkan_compat.h"
 #include "dcp_title.h"
+#include "android_driver_page.h"
+#include "android_storage_page.h"
 #include "controller_assignment.h"
+#include "mobile_nav.h"
+#include "on_screen_controller.h"
 #include "dcp_keyboard_player.h"
 #include "dcp_pad_assign.h"
 #include "dcp_touchscreen.h"
@@ -63,7 +68,9 @@
 #include "exit_game_text.h"
 #include "file_browser.h"
 #include "frame_pacer.h"
+#include "launcher_input.h"
 #include "launcher_renderer.h"
+#include "backends/imgui_impl_sdl3.h"
 #include "dcp_renderer.h"
 #include "fms_sheet.h"
 #include "game_files.h"
@@ -93,6 +100,8 @@
 #include "integrity_badge.h"
 #include "online_client.h"
 #include "online_settings.h"
+#include "online_lists.h"
+#include "online_page.h"
 #include "online_view.h"
 #include "options.h"
 #include "page_icons.h"
@@ -1469,7 +1478,7 @@ void TestOnlineSettings(const fs::path& base) {
     // Online play is offered for every supported build: no per-build flag or notice, one lobby game key for all.
     for (const char* source : {"launcher/game_profile.h", "launcher/game_profile.cpp", "launcher/dcp_launcher.h",
                                "launcher/game_files.cpp", "launcher/online_page.h", "launcher/online_page.cpp",
-                               "launcher/online_view.h", "launcher/launcher.cpp", "src/loader.c"}) {
+                               "launcher/online_view.h", "launcher/online_lists.cpp", "launcher/launcher.cpp", "src/loader.c"}) {
         const std::string text = ReadAll(fs::path(DCP_SOURCE_DIR) / source);
         for (const char* gate : {"build_->online", "build->online", "game_build.online", "game_build.skip_offers",
                                  "kUnavailable", "Supported()", "Online play is not available", "verified for the USA"})
@@ -1511,21 +1520,36 @@ void TestFriendStatus(const std::string& page) {
         " \"version\": \"0.9.0\", \"online_protocol\": " + std::to_string(other) + "},"
         " {\"account\": \"17\", \"name\": \"Old\", \"online\": true},"
         " {\"account\": \"18\", \"name\": \"OldHost\", \"online\": true, \"room\": \"4100\"},"
-        " {\"account\": \"19\", \"name\": \"Away\", \"online\": false, \"platform\": \"Windows\", \"version\": \"0.8.0\"}]");
+        " {\"account\": \"19\", \"name\": \"Away\", \"online\": false, \"platform\": \"Windows\", \"version\": \"0.8.0\"},"
+        " {\"account\": \"20\", \"name\": \"Other\", \"online\": true, \"platform\": \"Linux\", \"version\": \"1.4.0\","
+        " \"client\": \"OpenCrown\", \"online_protocol\": " + std::to_string(current) + "},"
+        " {\"account\": \"23\", \"name\": \"Legacy\", \"online\": true, \"platform\": \"Windows\", \"version\": \"2.0.0\","
+        " \"client\": \"\", \"online_protocol\": " + std::to_string(current) + "},"
+        " {\"account\": \"24\", \"name\": \"Ours\", \"online\": true, \"room\": \"4101\", \"platform\": \"Steam Deck\","
+        " \"version\": \"2.1.0\", \"client\": \"DCP-PC\", \"online_protocol\": " + std::to_string(current) + "}]");
     CHECK(parsed.has_value());
     const std::vector<OnlinePlayer> f = ReadOnlinePlayers(parsed ? *parsed : net::Json::Array());
-    CHECK(f.size() == 9);
-    if (f.size() != 9) return;
+    CHECK(f.size() == 12);
+    if (f.size() != 12) return;
     const std::string dot = " \xC2\xB7 ";
-    CHECK(FriendStatusOf(f[0]).text == "Online" + dot + "Windows" + dot + "v" + v && !FriendStatusOf(f[0]).incompatible);
-    CHECK(FriendStatusOf(f[1]).text == "Online" + dot + "Linux" + dot + "v" + v);
-    CHECK(FriendStatusOf(f[2]).text == "Online" + dot + "Steam Deck" + dot + "v" + v);
-    CHECK(FriendStatusOf(f[3]).text == "Online, in a room" + dot + "Linux" + dot + "v" + v && !FriendStatusOf(f[3]).incompatible);
-    CHECK(FriendStatusOf(f[4]).text == "Online, in a room" + dot + "Windows" + dot + "v99.0.1" && !FriendStatusOf(f[4]).incompatible);
-    CHECK(FriendStatusOf(f[5]).text == "Online, in a room" + dot + "Steam Deck" + dot + "v0.9.0" && FriendStatusOf(f[5]).incompatible);
+    // An older official release predates the `client` field: its strict version still names it a Dragon's Crown Pro PC player.
+    const std::string ours = dot + "Dragon's Crown Pro PC";
+    CHECK(FriendStatusOf(f[0]).text == "Online" + ours + dot + "Windows" + dot + "v" + v && !FriendStatusOf(f[0]).incompatible);
+    CHECK(FriendStatusOf(f[1]).text == "Online" + ours + dot + "Linux" + dot + "v" + v);
+    CHECK(FriendStatusOf(f[2]).text == "Online" + ours + dot + "Steam Deck" + dot + "v" + v);
+    CHECK(FriendStatusOf(f[3]).text == "Online, in a room" + ours + dot + "Linux" + dot + "v" + v && !FriendStatusOf(f[3]).incompatible);
+    CHECK(FriendStatusOf(f[4]).text == "Online, in a room" + ours + dot + "Windows" + dot + "v99.0.1" && !FriendStatusOf(f[4]).incompatible);
+    CHECK(FriendStatusOf(f[5]).text == "Online, in a room" + ours + dot + "Steam Deck" + dot + "v0.9.0" && FriendStatusOf(f[5]).incompatible);
     CHECK(FriendStatusOf(f[6]).text == "Online" && !FriendStatusOf(f[6]).incompatible);
     CHECK(FriendStatusOf(f[7]).text == "Online, in a room" && FriendStatusOf(f[7]).incompatible);
     CHECK(FriendStatusOf(f[8]).text == "Offline" && !FriendStatusOf(f[8]).incompatible);
+    // An explicit OpenCrown client is never a Dragon; a friend with neither client nor version stays unnamed.
+    CHECK(f[9].client == "OpenCrown" && f[9].project == ClientProject::kOpenCrown && f[0].client.empty() && f[0].project == ClientProject::kDragon);
+    CHECK(f[6].project == ClientProject::kUnknown && !f[6].client_listed && f[7].project == ClientProject::kUnknown);
+    CHECK(FriendStatusOf(f[9]).text == "Online" + dot + "OpenCrown" + dot + "Linux" + dot + "v1.4.0");
+    CHECK(FriendStatusOf(f[10]).text == "Online" + ours + dot + "Windows" + dot + "v2.0.0");
+    CHECK(FriendStatusOf(f[11]).text == "Online, in a room" + dot + "Dragon's Crown Pro PC" + dot + "Steam Deck" + dot + "v2.1.0");
+    CHECK(FriendStatusOf(f[11]).text.size() < 80); // the in-game friend list's status line
     for (const OnlinePlayer& player : f) {
         const std::string text = FriendStatusOf(player).text;
         for (const char* hidden : {"rotocol", "unknown", "missing", "PlayStation", "Incompatible", "("}) {
@@ -1568,6 +1592,107 @@ void TestFriendStatus(const std::string& page) {
 
 // The rows of the public Lobby: a handle, a name and the relation, whose action follows from it. The handle is never
 // drawn, and a row missing either is dropped.
+// The projects sharing the lobby: one registry, the same as the lobby's, from what a client's hello said and nothing else.
+void TestClientProjects() {
+    using P = ClientProject;
+    for (const auto& [client, project] : std::vector<std::pair<std::string, P>>{
+             {"DCP-PC", P::kDragon}, {"dcp pc", P::kDragon}, {"OpenCrown", P::kOpenCrown}, {"open_crown", P::kOpenCrown},
+             {"SomeFork", P::kOther}, {"<b>x</b>", P::kOther}, {"", P::kUnknown}}) {
+        CHECK(ProjectOfClient(client) == project);
+    }
+    CHECK(std::string(ClientProjectOf(P::kDragon).client) == net::kClientName);
+    CHECK(kClientProjects.size() == 4 && ClientProjectOf(P::kOther).client == nullptr && ClientProjectOf(P::kUnknown).client == nullptr);
+    const std::string metrics = ReadAll(fs::path(DCP_SOURCE_DIR) / "server" / "lobby" / "src" / "metrics.js");
+    std::string ids = "['";
+    for (const ClientProjectInfo& info : kClientProjects) ids += std::string(info.id) + (&info == &kClientProjects.back() ? "']" : "', '");
+    CHECK(metrics.find("export const PROJECT_IDS = " + ids + ";") != std::string::npos);
+    CHECK(metrics.find("export const DRAGON_CLIENT = 'DCP-PC';") != std::string::npos);
+    CHECK(metrics.find("clients: [DRAGON_CLIENT]") != std::string::npos && metrics.find("clients: ['OpenCrown']") != std::string::npos);
+    for (const ClientProjectInfo& info : kClientProjects) {
+        const fs::path icon = std::string(info.icon) == "app-icon.svg" ? fs::path(DCP_SOURCE_DIR) / "packaging" / "icons" / info.icon
+                                                                       : fs::path(DCP_SOURCE_DIR) / "assets" / "launcher" / "icons" / info.icon;
+        CHECK(fs::exists(icon));
+    }
+    for (const fs::path& build : {fs::path("launcher") / "CMakeLists.txt", fs::path("android") / "native" / "gpu.cmake"}) {
+        const std::string text = ReadAll(fs::path(DCP_SOURCE_DIR) / build);
+        CHECK(text.find("assets/launcher/icons/*.svg") != std::string::npos && text.find("packaging/icons/app-icon.svg") != std::string::npos);
+    }
+    CHECK(ClientProjectOf(P::kDragon).artwork && ClientProjectOf(P::kOpenCrown).artwork);
+    CHECK(!ClientProjectOf(P::kOther).artwork && !ClientProjectOf(P::kUnknown).artwork);
+    CHECK(std::string(ClientProjectOf(P::kOpenCrown).icon) == "opencrown.svg" && std::string(ClientProjectOf(P::kOther).icon) == "avatar.svg" &&
+          std::string(ClientProjectOf(P::kUnknown).icon) == "avatar.svg");
+
+    const auto parsed = net::Json::parse(
+        R"([{"player": "p1", "name": "Crown", "version": "1.9.6-beta", "platform": "Android", "client": "OpenCrown", "state": "none"},
+            {"player": "p2", "name": "Ours", "version": "2.1.0", "platform": "Windows", "client": "DCP-PC", "state": "none"},
+            {"player": "p3", "name": "Fork", "version": "0.3", "platform": "Linux", "client": "SomeFork", "state": "none"},
+            {"player": "p4", "name": "Legacy", "version": "", "version_unrecognized": true, "platform": "", "client": "",
+             "state": "none"}])");
+    const std::vector<LobbyPlayer> rows = ReadLobbyPlayers(parsed ? *parsed : net::Json::Array());
+    CHECK(rows.size() == 4);
+    if (rows.size() != 4) return;
+    const auto parts = [&](const std::string& name) {
+        const auto it = std::find_if(rows.begin(), rows.end(), [&](const LobbyPlayer& p) { return p.name == name; });
+        return it == rows.end() ? std::vector<std::string>{} : LobbyClientParts(*it);
+    };
+    using V = std::vector<std::string>;
+    CHECK(parts("Crown") == V({"OpenCrown", "v1.9.6-beta", "Android"}));
+    CHECK(parts("Ours") == V({"Dragon's Crown Pro PC", "v2.1.0", "Windows"}));
+    CHECK(parts("Fork") == V({"Other client", "v0.3", "Linux"}));
+    CHECK(parts("Legacy") == V({"Unrecognized version", "Unknown platform"}));
+    const auto older = net::Json::parse(R"([{"player": "o1", "name": "Old", "version": "1.7.0", "platform": "Windows", "state": "none"}])");
+    const std::vector<LobbyPlayer> old_rows = ReadLobbyPlayers(older ? *older : net::Json::Array());
+    CHECK(old_rows.size() == 1 && old_rows[0].project == P::kDragon && LobbyClientParts(old_rows[0]) == V({"Dragon's Crown Pro PC", "v1.7.0", "Windows"}));
+    CHECK(LobbyListsClients(old_rows) && ProjectOfPlayer("", "1.7.0") == P::kDragon && ProjectOfPlayer("", "2.0.0") == P::kDragon);
+    // The old Worker omits the key, the new one sends "": both name an older release the same; never the other way round.
+    const auto updated = net::Json::parse(R"([{"player": "o2", "name": "Old", "version": "2.0.0", "platform": "Linux", "client": "", "state": "none"},
+        {"player": "o3", "name": "Crown", "version": "2.0.0", "platform": "Linux", "client": "OpenCrown", "state": "none"},
+        {"player": "o4", "name": "Blank", "version": "", "platform": "", "state": "none"}])");
+    const std::vector<LobbyPlayer> new_rows = ReadLobbyPlayers(updated ? *updated : net::Json::Array());
+    const auto project_of = [&](const std::string& name) {
+        const auto it = std::find_if(new_rows.begin(), new_rows.end(), [&](const LobbyPlayer& p) { return p.name == name; });
+        return it == new_rows.end() ? P::kOther : it->project;
+    };
+    CHECK(new_rows.size() == 3 && project_of("Old") == P::kDragon && project_of("Crown") == P::kOpenCrown && project_of("Blank") == P::kUnknown);
+    CHECK(ProjectOfPlayer("OpenCrown", "2.0.0") == P::kOpenCrown && ProjectOfPlayer("SomeFork", "2.0.0") == P::kOther);
+    CHECK(ProjectOfPlayer("", "1.9.6-beta") == P::kUnknown && ProjectOfPlayer("", "") == P::kUnknown && ProjectOfPlayer("", "1.2") == P::kUnknown);
+    CHECK(!LobbyListsClients({*std::find_if(new_rows.begin(), new_rows.end(), [](const LobbyPlayer& p) { return p.name == "Blank"; })}) &&
+          LobbyFilterCount(LobbyFilter::kAll, new_rows) == 3 &&
+          LobbyFilterCount(LobbyFilter::kDragon, new_rows) == 1 && LobbyFilterCount(LobbyFilter::kOpenCrown, new_rows) == 1);
+    const auto ported = net::Json::parse(
+        R"([{"player": "s1", "name": "NX_Player", "version": "18.4", "platform": "Nintendo Switch", "client": "", "state": "none"}])");
+    const std::vector<LobbyPlayer> switch_rows = ReadLobbyPlayers(ported ? *ported : net::Json::Array());
+    CHECK(switch_rows.size() == 1 && switch_rows[0].project == P::kUnknown &&
+          LobbyClientParts(switch_rows[0]) == V({"v18.4", "Nintendo Switch"}));
+    CHECK(LobbyFilterCount(LobbyFilter::kAll, switch_rows) == 1 && LobbyFilterCount(LobbyFilter::kDragon, switch_rows) == 0 &&
+          LobbyFilterCount(LobbyFilter::kOpenCrown, switch_rows) == 0);
+
+    CHECK(LobbyListsClients(rows));
+    // Exactly three filters; the explicit fork and the unidentified client are listed under All only.
+    const bool was_portuguese = localization::PortugueseBrazilSelected();
+    localization::SetActiveLanguage("english");
+    CHECK(std::size(kLobbyFilters) == 3 && kLobbyFilters[0] == LobbyFilter::kAll && kLobbyFilters[1] == LobbyFilter::kDragon &&
+          kLobbyFilters[2] == LobbyFilter::kOpenCrown);
+    CHECK(LobbyFilterCount(LobbyFilter::kAll, rows) == 4 && LobbyFilterCount(LobbyFilter::kDragon, rows) == 1);
+    CHECK(LobbyFilterCount(LobbyFilter::kOpenCrown, rows) == 1);
+    CHECK(std::string(LobbyFilterLabel(LobbyFilter::kOpenCrown)) == "OpenCrown" &&
+          std::string(LobbyFilterLabel(LobbyFilter::kDragon)) == "Dragon's Crown Pro");
+    localization::SetActiveLanguage(was_portuguese ? kPortugueseBrazilKey : std::string_view("english"));
+
+    for (const auto& [reported, shown] : std::vector<std::pair<std::string, std::string>>{
+             {"1.4", "v1.4"}, {"v1.4", "v1.4"}, {"V1.9.6-beta", "v1.9.6-beta"}, {"2.1.0", "v2.1.0"}, {"", ""}, {"v", ""}}) {
+        CHECK(VersionLabel(reported) == shown);
+    }
+    const std::string dot = " \xC2\xB7 ";
+    CHECK(MemberSystemType("DCP-PC", "Windows", "v2.1.0") == "Windows" + dot + "v2.1.0");
+    CHECK(MemberSystemType("OpenCrown", "Android", "1.9.6") == "OpenCrown" + dot + "Android");
+    CHECK(MemberSystemType("DCP-PC", "Windows", "2.1.0") == "Windows" + dot + "v2.1.0");
+    CHECK(MemberSystemType("", "Linux", "2.0.0") == "Linux" + dot + "v2.0.0");
+    CHECK(MemberSystemType("SomeFork", "Linux", "0.3") == "Other client" + dot + "Linux");
+    CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "src" / "runtime_matching2.cpp")
+              .find("return MemberSystemType(it->second.client, it->second.platform, it->second.version);") != std::string::npos);
+}
+
 void TestLobbyRows(const std::string& page) {
     const auto parsed = net::Json::parse(
         R"([{"player": "a1", "name": "Stranger", "state": "none"}, {"player": "a2", "name": "Waiting", "state": "pending"},
@@ -1654,16 +1779,20 @@ void TestLobbyRows(const std::string& page) {
     CHECK(std::string(accept.text) == "Accept" && accept.enabled && accept.primary && accept.decline);
     CHECK(!send.decline && !pending.decline && !pal.decline);
 
-    const size_t draw = page.find("void OnlinePage::DrawLobbyPlayer(");
-    const size_t end = page.find("void OnlinePage::DrawLobbyHeader(");
+    const std::string lists = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_lists.cpp");
+    const size_t draw = lists.find("void DrawLobbyRows(");
+    const size_t end = lists.find("bool DrawLobbyHeading(");
     CHECK(draw != std::string::npos && end > draw);
     if (draw == std::string::npos || end <= draw) return;
-    const std::string row = page.substr(draw, end - draw);
+    const std::string row = lists.substr(draw, end - draw);
     CHECK(row.find("ui.RowLeft(player.name.c_str());") != std::string::npos && row.find("ImGui::BeginDisabled();") != std::string::npos);
-    CHECK(row.find("client_.RequestFromLobby(player.player);") != std::string::npos);
-    CHECK(row.find("client_.DeclineFromLobby(player.player);") != std::string::npos);
-    CHECK(row.find("Tr(\"Decline\")") != std::string::npos && row.find("LobbyVersionLabel(player)") != std::string::npos);
-    CHECK(row.find("LobbyPlatformLabel(player)") != std::string::npos && row.find("Tr(platform)") != std::string::npos);
+    CHECK(row.find("ClientName(ui, player.name, player.project)") != std::string::npos);
+    CHECK(row.find("actions.add(player.player)") != std::string::npos);
+    CHECK(row.find("actions.decline(player.player)") != std::string::npos);
+    CHECK(page.find("client_.RequestFromLobby(player);") != std::string::npos);
+    CHECK(page.find("client_.DeclineFromLobby(player);") != std::string::npos);
+    CHECK(row.find("Tr(\"Decline\")") != std::string::npos && row.find("JoinParts(LobbyClientParts(player))") != std::string::npos);
+    CHECK(lists.find("text += Tr(part);") != std::string::npos);
     CHECK(row.find("player.player.c_str()") == row.rfind("player.player.c_str()") && row.find("account") == std::string::npos);
     const std::string client = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_client.cpp");
     const size_t request = client.find("void OnlineClient::RequestFromLobby(");
@@ -1677,31 +1806,35 @@ void TestLobbyRows(const std::string& page) {
     CHECK(client.find("if (!visible) ForgetLobby();") != std::string::npos);
     for (const char* never : {"\"room.", "room.create", "room.join", "chat"}) CHECK(client.find(never) == std::string::npos);
     CHECK(page.find("kLobbyVisibleKey, false, \"Off\", \"On\");") != std::string::npos);
+    CHECK(page.find("ui.Toggle(\"Show me in Lobby\"") != std::string::npos);
     CHECK(page.find("client_.WatchLobby(") != std::string::npos);
 }
 
-// The Online page: with online play off only its switch; on, the tabs under it and the sections of the selected tab.
+// The Online page: the tabs right under its title, then the sections of the selected tab; every switch is in Settings.
 // Settings comes first and is what a blocked PLAY opens. The switch shows the effective state. No lobby address, UPnP
 // switch or status card; friends by Online name.
 void TestOnlinePage() {
     using S = OnlineSection;
     using T = OnlineTab;
     for (const T tab : kOnlineTabs) {
-        CHECK(OnlinePageSections(false, tab, 0, false) == std::vector<S>{S::kOnlinePlay});
-        CHECK(OnlinePageSections(false, tab, 2, true) == std::vector<S>{S::kOnlinePlay});
+        const std::vector<S> off{S::kTabs, tab == T::kSettings ? S::kOnlinePlay : S::kOnlineOff};
+        CHECK(OnlinePageSections(false, tab, 0, false) == off);
+        CHECK(OnlinePageSections(false, tab, 2, true) == off);
         const std::vector<S> on = OnlinePageSections(true, tab, 2, true);
-        CHECK(on.size() >= 3 && on[0] == S::kOnlinePlay && on[1] == S::kTabs);
+        CHECK(on.size() >= 2 && on[0] == S::kTabs);
+        for (const S settings_only : {S::kCharacterIntegrity, S::kOnlinePlay, S::kParticipation}) {
+            CHECK((std::find(on.begin(), on.end(), settings_only) != on.end()) == (tab == T::kSettings));
+        }
     }
-    const std::vector<S> settings_tab{S::kOnlinePlay, S::kTabs, S::kOnlineName, S::kFriendCode, S::kConnectionTest,
-                                      S::kPingDisplay, S::kEarlyStoryOnline};
+    const std::vector<S> settings_tab{S::kTabs, S::kCharacterIntegrity, S::kOnlinePlay, S::kParticipation, S::kOnlineName,
+                                      S::kFriendCode, S::kConnectionTest, S::kPingDisplay, S::kEarlyStoryOnline};
     CHECK(OnlinePageSections(true, T::kSettings, 0, false) == settings_tab);
     CHECK(OnlinePageSections(true, T::kSettings, 3, true) == settings_tab);
-    CHECK(OnlinePageSections(true, T::kFriends, 0, false) == (std::vector<S>{S::kOnlinePlay, S::kTabs, S::kFriends}));
-    CHECK(OnlinePageSections(true, T::kFriends, 1, false) ==
-          (std::vector<S>{S::kOnlinePlay, S::kTabs, S::kFriendRequests, S::kFriends}));
-    CHECK(OnlinePageSections(true, T::kLobby, 1, false) == (std::vector<S>{S::kOnlinePlay, S::kTabs, S::kLobbyVisibility}));
+    CHECK(OnlinePageSections(true, T::kFriends, 0, false) == (std::vector<S>{S::kTabs, S::kFriends}));
+    CHECK(OnlinePageSections(true, T::kFriends, 1, false) == (std::vector<S>{S::kTabs, S::kFriendRequests, S::kFriends}));
+    CHECK(OnlinePageSections(true, T::kLobby, 1, false) == (std::vector<S>{S::kTabs, S::kLobbyVisibility}));
     CHECK(OnlinePageSections(true, T::kLobby, 1, true) ==
-          (std::vector<S>{S::kOnlinePlay, S::kTabs, S::kLobbyVisibility, S::kLobbyPlayers}));
+          (std::vector<S>{S::kTabs, S::kLobbyVisibility, S::kLobbyPlayers}));
     CHECK(std::size(kOnlineTabs) == 3 && std::string(OnlineTabLabel(kOnlineTabs[0])) == "Settings" &&
           std::string(OnlineTabLabel(kOnlineTabs[1])) == "Friends" && std::string(OnlineTabLabel(kOnlineTabs[2])) == "Lobby");
     const std::string page_header = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_page.h");
@@ -1751,8 +1884,10 @@ void TestOnlinePage() {
         CHECK(page.find(shown) != std::string::npos);
     }
     CHECK(page.find("ui.InputText(\"Online name\", kNameHelp, kOnlineNameKey, net::kDefaultOnlineName)") != std::string::npos);
-    CHECK(page.find("FriendRow(ui, f);") != std::string::npos);
-    CHECK(page.find("ImGui::TextColored(ui.theme().warn_dot, \"%s\", Tr(\"Incompatible\"));") != std::string::npos);
+    const std::string lists = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_lists.cpp");
+    CHECK(page.find("DrawFriendRows(ui, state.outgoing, state.friends,") != std::string::npos);
+    CHECK(lists.find("FriendRow(ui, f);") != std::string::npos);
+    CHECK(lists.find("ImGui::TextColored(ui.theme().warn_dot, \"%s\", Tr(\"Incompatible\"));") != std::string::npos);
     CHECK(page.find("ResolveOnlinePlay(") != std::string::npos);
     // The sidebar badge counts the requests the page shows as cards.
     const std::string launcher = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "launcher.cpp");
@@ -1778,6 +1913,7 @@ void TestOnlinePage() {
 
     TestFriendStatus(page);
     TestLobbyRows(page);
+    TestClientProjects();
 
     // The release page shows no test-instance note, environment override, address or service name; a switch locked by
     // DCP_ONLINE reads plain On or Off.
@@ -1786,7 +1922,7 @@ void TestOnlinePage() {
         CHECK(page.find(hidden) == std::string::npos);
     }
     CHECK(page.find("ui.Info(\"Online play\", online.on ? \"On\" : \"Off\");") != std::string::npos);
-    CHECK(page.find("ui.Toggle(\"Online play\", kOnlineHelp, kOnlineEnabledKey, false);") != std::string::npos);
+    CHECK(page.find("ui.Toggle(\"Online play\", kOnlineHelp, kOnlineEnabledKey, false, \"Off\", \"On\");") != std::string::npos);
     CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_page.h").find("TestInstance") == std::string::npos);
     CHECK(launcher.find("Test instance") == std::string::npos);
     CHECK(std::string(net::kDefaultLobbyUrl) == "wss://dcp-lobby.saulobenigno.workers.dev");
@@ -1995,7 +2131,8 @@ void TestPingDisplay(const fs::path& base) {
 
     const std::string page = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "online_page.cpp");
     CHECK(page.find("ui.Toggle(\"Ping display\", kPingHelp, kPingDisplayKey, false, \"Off\", \"On\")") != std::string::npos);
-    CHECK(OnlinePageSections(false, OnlineTab::kSettings, 0, false) == std::vector<OnlineSection>{OnlineSection::kOnlinePlay});
+    CHECK(OnlinePageSections(false, OnlineTab::kSettings, 0, false) ==
+          (std::vector<OnlineSection>{OnlineSection::kTabs, OnlineSection::kOnlinePlay}));
 
     // Show me in Lobby: off for a player without the setting, live for the launcher's link at once, saved like any other,
     // and Reset takes it back off.
@@ -5142,6 +5279,29 @@ void TestGraphicsQuality(const fs::path& base) {
     CHECK(launcher.find("MSAA") == std::string::npos && launcher.find("Multisampling") == std::string::npos);
 }
 
+// The source without the blocks only the Android build compiles.
+std::string DesktopSource(const std::string& text) {
+    std::istringstream lines(text);
+    std::string out, line;
+    std::vector<int> blocks; // 1: in an Android branch, -1: in the other branch of that test, 0: another condition
+    while (std::getline(lines, line)) {
+        const bool android = line.find("__ANDROID__") != std::string::npos;
+        if (line.rfind("#if", 0) == 0) {
+            const bool negated = line.rfind("#ifndef", 0) == 0 || line.find('!') != std::string::npos;
+            blocks.push_back(!android ? 0 : negated ? -1 : 1);
+        } else if (line.rfind("#elif", 0) == 0 && !blocks.empty()) {
+            blocks.back() = android ? 1 : -blocks.back();
+        } else if (line.rfind("#else", 0) == 0 && !blocks.empty()) {
+            blocks.back() = -blocks.back();
+        } else if (line.rfind("#endif", 0) == 0 && !blocks.empty()) {
+            blocks.pop_back();
+        } else if (std::find(blocks.begin(), blocks.end(), 1) == blocks.end()) {
+            out += line + "\n";
+        }
+    }
+    return out;
+}
+
 void TestGraphicsCard(const fs::path& base) {
     const fs::path source(DCP_SOURCE_DIR);
     const fs::path file = base / "gpu" / "dcp.ini";
@@ -5191,7 +5351,10 @@ void TestGraphicsCard(const fs::path& base) {
 
     // The launcher offers the real devices alone; the renderer resolves the same stored name.
     const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
-    CHECK(launcher.find("\"Automatic\"") == std::string::npos);
+    const std::string desktop = DesktopSource(launcher);
+    CHECK(desktop.find("ui.Row(\"Graphics card\"") != std::string::npos);
+    CHECK(desktop.find("\"Automatic\"") == std::string::npos); // the Android GPU Driver choice is not a desktop card
+    CHECK(desktop.find("\"GPU Driver\"") == std::string::npos);
     CHECK(launcher.find("kAutomaticGpu") == std::string::npos);
     CHECK(launcher.find("Automatic prefers a discrete card") == std::string::npos);
     CHECK(launcher.find("Automatic: Xbox controllers") != std::string::npos); // unrelated text stays
@@ -5458,7 +5621,7 @@ void TestChromeLayout() {
     CHECK(trg.find("ImGuiTableFlags_BordersInnerH") == std::string::npos);
     const size_t sidebar_end = trg.find("OutlinePanel(size);"), content_end = trg.find("OutlinePanel(size);", sidebar_end + 1);
     CHECK(sidebar_end < trg.find("BeginChild(\"##sidebar\"") && content_end < trg.find("BeginChild(\"##content\""));
-    for (const char* page : {"launcher.cpp", "online_page.cpp", "trophy_page.cpp"}) {
+    for (const char* page : {"launcher.cpp", "online_page.cpp", "online_lists.cpp", "trophy_page.cpp"}) {
         const std::string text = ReadAll(source / "launcher" / page);
         CHECK(text.find("TableBorder") == std::string::npos && text.find("ImGuiCol_Separator") == std::string::npos);
     }
@@ -5569,7 +5732,8 @@ void TestHeaderArt() {
     CHECK(art_painter.find("PopClipRect()") > strip_loop);
     CHECK(art_painter.find("ImVec2(strip.min_x, rect.min_y), ImVec2(strip.max_x, rect.max_y)") != std::string::npos);
     CHECK(art_painter.find("art(static_cast<int>((rect.max_x - rect.min_x) * framebuffer + 0.5f),") != std::string::npos);
-    CHECK(art_painter.find("PlaceHeaderArt(c.min.y, c.max.x, c.max.y, art_aspect)") != std::string::npos);
+    CHECK(art_painter.find("const float right = c.max.x - c.reserved_right;") != std::string::npos);
+    CHECK(art_painter.find("PlaceHeaderArt(c.min.y, right, c.max.y, art_aspect)") != std::string::npos);
     CHECK(art_painter.find("kBodyGap") == std::string::npos && art_painter.find("GetMainViewport") == std::string::npos);
     CHECK(art_painter.find("if (texture == ImTextureID{}) {") < strip_loop);
     CHECK(art_painter.find("_WIN32") == std::string::npos && art_painter.find("__linux__") == std::string::npos);
@@ -5675,7 +5839,7 @@ void TestSidebarProportions() {
         CHECK(after <= before && before - after > 0.0f);
     }
     const std::string trg = ReadAll(fs::path(DCP_SOURCE_DIR) / "third_party" / "trg-launcher" / "src" / "launcher.cpp");
-    CHECK(trg.find("const float row = layout::SidebarRowFor(pages, body_h);") != std::string::npos);
+    CHECK(trg.find(": layout::SidebarRowFor(pages, body_h);") != std::string::npos); // fitted unless rows are for touch
     CHECK(trg.find("const float sidebar_w = layout::SidebarWidth(w, s_);") != std::string::npos);
     CHECK(trg.find("DrawContent(ImVec2(w - sidebar_w - margin * 3, body_h));") != std::string::npos);
 }
@@ -5728,7 +5892,7 @@ void TestRowSeparators() {
     const size_t grid = trg.find("void Ui::InfoGrid(");
     CHECK(grid != std::string::npos && trg.find("BeginRowLines();", grid) < trg.find("ImGui::BeginTable(id, 4", grid));
     CHECK(trg.find("ImDrawListFlags_AntiAliasedLines") == std::string::npos);
-    for (const char* page : {"launcher.cpp", "online_page.cpp", "trophy_page.cpp", "incident_page.cpp"}) {
+    for (const char* page : {"launcher.cpp", "online_page.cpp", "online_lists.cpp", "trophy_page.cpp", "incident_page.cpp"}) {
         CHECK(ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / page).find("BordersInnerH") == std::string::npos);
     }
 }
@@ -5913,7 +6077,9 @@ private:
 // Launcher::Frame() with every sidebar page, no window and no renderer. Positions are physical pixels.
 class HeadlessLauncher {
 public:
-    HeadlessLauncher(const LogicalWindow& window, float scale, int start_page = 0) : scale_(scale) {
+    HeadlessLauncher(const LogicalWindow& window, float scale, int start_page = 0,
+                     const std::function<void(trg::LauncherConfig&)>& configure = {})
+        : scale_(scale) {
         context_ = ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
@@ -5937,6 +6103,7 @@ public:
             };
             config.pages.push_back(std::move(page));
         }
+        if (configure) configure(config);
         launcher_ = std::make_unique<trg::Launcher>(std::move(config));
     }
     ~HeadlessLauncher() {
@@ -5952,10 +6119,12 @@ public:
         for (int i = 0; i < count; ++i) {
             ImGui::GetIO().DeltaTime = 1.0f / 60.0f;
             ImGui::NewFrame();
-            launcher_->Frame();
+            quit_asked_ |= launcher_->Frame() == trg::Result::kQuit;
             ImGui::Render();
         }
     }
+
+    bool QuitAsked() const { return quit_asked_; }
 
     void Key(ImGuiKey key, int times = 1) {
         for (int i = 0; i < times; ++i) {
@@ -6034,6 +6203,7 @@ public:
     }
 
     int page() const { return launcher_->page(); }
+    void GoToPage(int index) { launcher_->GoToPage(index); }
     bool SidebarBoxFocused() const { return GImGui->NavId == Sidebar()->ChildId && GImGui->NavCursorVisible; }
 
 private:
@@ -6042,7 +6212,1382 @@ private:
     MemorySettings settings_;
     std::unique_ptr<trg::Launcher> launcher_;
     ImU32 accent_ = 0;
+    bool quit_asked_ = false;
 };
+
+constexpr LogicalWindow kPhonePortrait{411, 914};
+constexpr LogicalWindow kPhoneLandscape{914, 411};
+
+int g_imgui_errors = 0;
+void CountImGuiError(ImGuiContext*, void*, const char* message) {
+    ++g_imgui_errors;
+    std::printf("Dear ImGui: %s\n", message);
+}
+
+// Scope errors are counted instead of asserting, so a broken page fails its checks and the run goes on.
+void WatchImGuiErrors() {
+    g_imgui_errors = 0;
+    ImGui::GetIO().ConfigErrorRecoveryEnableAssert = false;
+    ImGui::GetIO().ConfigErrorRecoveryEnableTooltip = false;
+    GImGui->ErrorCallback = CountImGuiError;
+}
+
+int PageIndex(PageId id) {
+    return static_cast<int>(std::find(std::begin(kPageOrder), std::end(kPageOrder), id) - std::begin(kPageOrder));
+}
+
+ImGuiWindow* ExactWindow(std::string_view name) {
+    for (ImGuiWindow* window : GImGui->Windows) {
+        if (window->Active && name == window->Name) return window;
+    }
+    return nullptr;
+}
+
+ImVec2 Center(const ImGuiWindow* window, float x, float y) {
+    return ImVec2(window->Pos.x + window->Size.x * x, window->Pos.y + window->Size.y * y);
+}
+
+void TestMobileNavigation() {
+    const trg::MobileLayout layout = MobileNavigation();
+    CHECK(layout.enabled && layout.tabs.size() == 4);
+    std::multiset<int> listed;
+    for (const trg::MobileTab& tab : layout.tabs) listed.insert(tab.pages.begin(), tab.pages.end());
+    CHECK(listed.size() == std::size(kPageOrder));
+    for (int i = 0; i < static_cast<int>(std::size(kPageOrder)); ++i) CHECK(listed.count(i) == 1);
+
+    float frame = 0.0f, touch = 0.0f, font = 0.0f;
+    HeadlessLauncher ui(kPhonePortrait, 1.0f, 0, [&](trg::LauncherConfig& config) {
+        config.mobile = MobileNavigation();
+        for (trg::Page& page : config.pages) {
+            page.draw = [&](trg::Ui&) {
+                frame = ImGui::GetFrameHeight();
+                touch = trg::TouchHeight();
+                font = ImGui::GetFontSize();
+                ImGui::Button("Row");
+            };
+        }
+    });
+    WatchImGuiErrors();
+    ui.Frames(3);
+    ImGuiWindow* nav = ui.Window("/##nav_bar_");
+    CHECK(nav && !ui.Sidebar() && ui.PageBody());
+    if (!nav || !ui.PageBody()) return;
+    CHECK(frame >= 48.0f - 0.5f && touch >= 48.0f - 0.5f && font >= 16.0f - 0.5f);
+    CHECK(nav->Pos.x >= 0.0f && nav->Pos.x + nav->Size.x <= kPhonePortrait.width + 0.5f);
+    CHECK(nav->Pos.y + nav->Size.y <= kPhonePortrait.height + 0.5f && nav->Size.y >= 48.0f);
+    // The action bar with Save and Play sits between the page and the navigation.
+    CHECK(ui.PageBody()->Pos.y + ui.PageBody()->Size.y <= nav->Pos.y - trg::layout::mobile::kActionHeight + 0.5f);
+    CHECK(ui.PageBody()->ScrollMax.x == 0.0f);
+
+    const auto tab = [&](int index) { ui.Click(Center(ui.Window("/##nav_bar_"), (index + 0.5f) / 4.0f, 0.5f)); };
+    tab(1);
+    CHECK(ui.page() == PageIndex(PageId::kPlay) && !ui.Window("##nav_sheet"));
+    tab(0);
+    CHECK(ui.page() == PageIndex(PageId::kHome));
+
+    for (int group = 2; group < 4; ++group) {
+        for (const int index : layout.tabs[size_t(group)].pages) {
+            tab(group);
+            ui.Frames(2);
+            ImGuiWindow* sheet = ExactWindow("##nav_sheet");
+            CHECK(sheet != nullptr);
+            if (!sheet) return;
+            CHECK(sheet->Pos.x >= 0.0f && sheet->Pos.x + sheet->Size.x <= kPhonePortrait.width + 0.5f);
+            CHECK(sheet->ScrollMax.y == 0.0f);
+            const int push = index;
+            const ImGuiID row = ImHashStr("##item", 0, ImHashData(&push, sizeof(push), sheet->ID));
+            ImGui::ActivateItemByID(row);
+            ui.Frames(3);
+            CHECK(ui.page() == index && !ExactWindow("##nav_sheet"));
+        }
+    }
+
+    ui.GoToPage(PageIndex(PageId::kDisplay));
+    ui.Frames(2);
+    tab(2);
+    CHECK(ExactWindow("##nav_sheet") != nullptr);
+    ui.Click(ImVec2(200.0f, 10.0f));
+    CHECK(!ExactWindow("##nav_sheet") && ui.page() == PageIndex(PageId::kDisplay));
+    tab(3);
+    ui.Key(ImGuiKey_Escape);
+    CHECK(!ExactWindow("##nav_sheet") && ui.page() == PageIndex(PageId::kDisplay));
+    tab(3);
+    ui.Key(ImGuiKey_GamepadFaceRight);
+    CHECK(!ExactWindow("##nav_sheet") && !ui.QuitAsked());
+
+    ui.Resize(kPhoneLandscape);
+    ui.Frames(3);
+    CHECK(ui.Sidebar() && !ui.Window("/##nav_bar_") && ui.page() == PageIndex(PageId::kDisplay));
+    CHECK(frame >= 48.0f - 0.5f && ui.PageBody()->ScrollMax.x == 0.0f);
+    ui.Resize(kPhonePortrait);
+    ui.Frames(3);
+    CHECK(!ui.Sidebar() && ui.Window("/##nav_bar_") && ui.page() == PageIndex(PageId::kDisplay));
+
+    ImGui::GetStyle().FontScaleMain = 1.3f;
+    ui.Frames(3);
+    CHECK(font >= 16.0f * 1.3f - 0.5f && frame >= 48.0f * 1.3f - 0.5f);
+    CHECK(ui.PageBody()->ScrollMax.x == 0.0f);
+    CHECK(g_imgui_errors == 0);
+}
+
+// The counter does see a scope left open, so a count of zero means something.
+void TestImGuiErrorCounter() {
+    HeadlessLauncher broken(kPhonePortrait, 1.0f, 0, [](trg::LauncherConfig& config) {
+        config.pages.front().draw = [](trg::Ui&) { ImGui::PushID("left open"); };
+    });
+    WatchImGuiErrors();
+    ImGui::GetIO().ConfigErrorRecoveryEnableDebugLog = false;
+    GImGui->ErrorCallback = [](ImGuiContext*, void*, const char*) { ++g_imgui_errors; };
+    broken.Frames(2);
+    CHECK(g_imgui_errors > 0);
+}
+
+// The sample an Android phone with a Mali GPU would report: a bundled PanVK, three imports and one failure.
+constexpr char kSampleCatalog[] =
+    "selected\tauto\t\n"
+    "gpu\t0x13b5\t0x00009093\tMali-G57 MC2\n"
+    "extra\t1\tfaux\tPanVK Faux123 2.0.0\t2.0.0\t29\t\taaaa1111\t\tpanvk-faux123\tpanvk\t1\tMali-G57\tG57\t4096\n"
+    "package\tjim\tPanVK JimVulkan r9 - Mesa main (git-abc1234) Vulkan 1.4.0\tVulkan 1.4.0\tMesa\tpanvk\t29\tbbbb2222"
+    "\tlib.so\tBuilt from a branch\t\tJimVulkan\n"
+    "package\told\tPanVK Faux123 1.1.9\t1.1.9\tMesa\tpanvk\t29\tcccc3333\tlib.so\t\t\tFaux123\n"
+    "package\tnew\tPanVK Faux123 1.1.9\t1.1.9\tMesa\tpanvk\t29\tdddd4444\tlib.so\t\t\tFaux123\n"
+    "failed\textra:faux\tPanVK stopped the process\n";
+
+void TestDriverNames() {
+    const android_driver::Catalog catalog = android_driver::Parse(kSampleCatalog);
+    CHECK(catalog.drivers.size() == 4);
+    if (catalog.drivers.size() != 4) return;
+    CHECK(DriverChoiceLabel(catalog, catalog.drivers[0]) == catalog.drivers[0].Label());
+    CHECK(DriverChoiceLabel(catalog, catalog.drivers[1]) == "PanVK JimVulkan r9 (Imported)");
+    CHECK(DriverChoiceLabel(catalog, catalog.drivers[2]) == "PanVK Faux123 1.1.9 (Imported) \xC2\xB7 cccc");
+    CHECK(DriverChoiceLabel(catalog, catalog.drivers[3]) == "PanVK Faux123 1.1.9 (Imported) \xC2\xB7 dddd");
+
+    android_driver::Entry entry;
+    entry.kind = "package";
+    entry.name = "Turnip 1a2b3c4d";
+    entry.version = "unknown";
+    CHECK(ShortDriverName(entry) == "Turnip");
+    entry.name = "panvk";
+    entry.author = "Someone";
+    CHECK(ShortDriverName(entry) == "panvk Someone");
+    entry.name = "Mali driver";
+    entry.author.clear();
+    entry.version = "26.1";
+    CHECK(ShortDriverName(entry) == "Mali driver 26.1");
+    entry.name = std::string(80, 'x');
+    CHECK(ShortDriverName(entry).size() <= 32 + 3);
+}
+
+void TestAndroidDriverPage() {
+    std::vector<std::string> sent;
+    AndroidDriverPage driver([&sent](const std::string& command) { sent.push_back(command); });
+    driver.catalog = android_driver::Parse(kSampleCatalog);
+    driver.device.api_level = 34;
+    driver.device.mali = true;
+    driver.device.page_size = 4096;
+    driver.device.gpu = driver.catalog.gpu;
+    driver.next = android_driver::ParseNext("driver_name=PanVK Faux123 2.0.0\ndriver_family=panvk\n");
+    driver.record = android_gpu::Parse(
+        "device=Mali-G57 MC2\napi=1.3.255\ndriver_key=extra:faux\ndriver_family=panvk\ndriver_name=PanVK Faux123 2.0.0\n");
+    driver.gl_renderer = "Mali-G57 MC2";
+    driver.android_release = "14";
+
+    const int display = PageIndex(PageId::kDisplay), play = PageIndex(PageId::kPlay);
+    HeadlessLauncher* host = nullptr;
+    HeadlessLauncher ui(kPhonePortrait, 1.0f, display, [&](trg::LauncherConfig& config) {
+        config.mobile = MobileNavigation();
+        config.pages[size_t(display)].draw = [&driver](trg::Ui& page) { driver.Rows(page); };
+        config.pages[size_t(play)].draw = [&driver, &host, display](trg::Ui& page) {
+            driver.Shortcut(page, [&] {
+                driver.FocusSelector();
+                host->GoToPage(display);
+            });
+        };
+    });
+    host = &ui;
+    WatchImGuiErrors();
+    ui.Frames(3);
+    CHECK(ui.PageBody() && ui.PageBody()->ScrollMax.x == 0.0f);
+
+    const auto topics = [] { return ExactWindow("##gpu_driver_topics"); };
+    const auto open_details = [&] {
+        driver.OpenDetails();
+        ui.Frames(3);
+    };
+    const auto press = [&](ImGuiID id) {
+        ImGui::ActivateItemByID(id);
+        ui.Frames(3);
+        driver.busy = false;
+    };
+    const auto last = [&sent] { return sent.empty() ? std::string() : sent.back(); };
+
+    open_details();
+    ImGuiWindow* popup = topics();
+    ImGuiWindow* body = ui.Window("##gpu_driver_topics/##body_");
+    CHECK(popup && body);
+    if (!popup || !body) return;
+    CHECK(popup->Pos.x >= 0.0f && popup->Pos.x + popup->Size.x <= kPhonePortrait.width + 0.5f);
+    for (const char* topic : {"Drivers", "Failure recovery", "Last game start"}) {
+        body->StateStorage.SetInt(body->GetID(topic), 1);
+    }
+    const auto seed = [&body](int topic) { return ImHashData(&topic, sizeof(topic), body->ID); };
+    const auto driver_node = [&](const char* key) { return ImHashStr("##driver", 0, ImHashStr(key, 0, seed(0))); };
+    body->StateStorage.SetInt(driver_node("custom:old"), 1);
+    ui.Frames(3);
+    CHECK(body->ScrollMax.y > 0.0f && body->ScrollMax.x == 0.0f);
+
+    press(ImHashStr("Retry", 0, ImHashStr("extra:faux", 0, seed(1))));
+    CHECK(last() == "retry extra:faux");
+    press(ImHashStr("Restore Automatic", 0, seed(1)));
+    CHECK(last() == "select auto");
+    press(ImHashStr("Restore System Driver", 0, seed(1)));
+    CHECK(last() == "select system");
+    press(ImHashStr("Correct", 0, seed(2)));
+    CHECK(last() == "rate extra:faux good");
+    press(ImHashStr("Problem", 0, seed(2)));
+    CHECK(last() == "rate extra:faux bad");
+    press(ImHashStr("Capture next start", 0, seed(2)));
+    CHECK(last() == "diagnose");
+    const size_t before_removal = sent.size();
+    press(ImHashStr("Remove", 0, driver_node("custom:old")));
+    CHECK(sent.size() == before_removal);
+    press(ImHashStr("Confirm removal", 0, driver_node("custom:old")));
+    CHECK(last() == "remove old");
+
+    // The close button stays in the corner while the content scrolls.
+    const auto close_point = [&popup] {
+        return ImVec2(popup->Pos.x + popup->Size.x - 3.0f - 24.0f, popup->Pos.y + 3.0f + 24.0f);
+    };
+    ui.Wheel(Center(body, 0.5f, 0.5f), -10.0f);
+    CHECK(body->Scroll.y > 0.0f && topics() != nullptr);
+    ui.Click(close_point());
+    CHECK(!topics());
+
+    open_details();
+    ui.Key(ImGuiKey_Escape);
+    CHECK(!topics());
+    open_details();
+    ui.Key(ImGuiKey_GamepadFaceRight);
+    CHECK(!topics());
+    open_details();
+    // Outside the popup, on the navigation bar: it only closes.
+    ui.Click(ImVec2(kPhonePortrait.width * 0.125f, kPhonePortrait.height - 4.0f));
+    CHECK(!topics() && ui.page() == display);
+
+    open_details();
+    ui.Resize(kPhoneLandscape);
+    ui.Frames(3);
+    popup = topics();
+    CHECK(popup && popup->Pos.y >= 0.0f && popup->Pos.y + popup->Size.y <= kPhoneLandscape.height + 0.5f);
+    ui.Key(ImGuiKey_Escape);
+    CHECK(!topics() && driver.catalog.request == "auto" && ui.page() == display);
+    ui.Resize(kPhonePortrait);
+    ui.Frames(3);
+
+    driver.catalog.imported_id = "jim";
+    driver.OfferImported();
+    ui.Frames(3);
+    ImGuiWindow* imported = ui.Window("##gpu_driver_imported/##body_");
+    CHECK(imported != nullptr);
+    if (imported) {
+        press(imported->GetID("Use this driver"));
+        CHECK(last() == "select custom jim" && !ExactWindow("##gpu_driver_imported"));
+    }
+    const size_t before_close = sent.size();
+    driver.OfferImported();
+    ui.Frames(3);
+    ui.Key(ImGuiKey_Escape);
+    CHECK(!ExactWindow("##gpu_driver_imported") && sent.size() == before_close);
+
+    // Play's shortcut: its button is the only control on that page, so tapping down the page finds it.
+    ui.GoToPage(play);
+    ui.Frames(3);
+    CHECK(ui.PageBody() && ui.PageBody()->ScrollMax.x == 0.0f);
+    if (const ImGuiWindow* body_window = ui.PageBody()) {
+        const ImVec2 top = body_window->Pos, size = body_window->Size;
+        for (float y = 8.0f; y < size.y && ui.page() == play; y += 16.0f) ui.Click(ImVec2(top.x + size.x * 0.75f, top.y + y));
+    }
+    CHECK(ui.page() == display);
+    CHECK(g_imgui_errors == 0);
+    // No Escape above reached the launcher; with nothing open it asks to quit.
+    CHECK(!ui.QuitAsked());
+    ui.Key(ImGuiKey_Escape);
+    CHECK(ui.QuitAsked());
+}
+
+// Listed by label ignoring case, imports included; the catalog keeps the descriptor order that Automatic reads.
+// The table a page's first rows are drawn in; its id is what their controls hang from.
+ImGuiID RowsTableId(const ImGuiWindow* body, int index) {
+    char id[32];
+    std::snprintf(id, sizeof id, "##rows%d", index);
+    return ImHashStr(id, 0, body->ID);
+}
+
+struct HoverSpan {
+    ImGuiID id;
+    ImRect rect;
+};
+
+// The items that answer the pointer down the column at `x`, each with its own width and height. Nothing is pressed.
+std::vector<HoverSpan> ItemsDown(HeadlessLauncher& ui, float x, float top, float bottom) {
+    const auto hovered = [&ui](float at_x, float at_y) {
+        ImGui::GetIO().AddMousePosEvent(at_x, at_y);
+        ui.Frames();
+        return GImGui->HoveredId;
+    };
+    std::vector<HoverSpan> spans;
+    for (float y = top; y < bottom; y += 4.0f) {
+        const ImGuiID id = hovered(x, y);
+        if (id == 0) continue;
+        if (!spans.empty() && spans.back().id == id) spans.back().rect.Max.y = y;
+        else spans.push_back({id, ImRect(x, y, x, y)});
+    }
+    for (HoverSpan& span : spans) {
+        const float y = (span.rect.Min.y + span.rect.Max.y) * 0.5f;
+        while (span.rect.Min.x > 2.0f && hovered(span.rect.Min.x - 2.0f, y) == span.id) span.rect.Min.x -= 2.0f;
+        while (span.rect.Max.x < ImGui::GetIO().DisplaySize.x - 2.0f && hovered(span.rect.Max.x + 2.0f, y) == span.id)
+            span.rect.Max.x += 2.0f;
+    }
+    ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+    ui.Frames();
+    return spans;
+}
+
+constexpr char kTurnipCatalog[] =
+    "selected\textra\tturnip-stable-v2\n"
+    "bundled\t1\tturnip\tTurnip (Mesa) 26.3.1\t26.3.1\t34\t67\ta\t\tturnip\tturnip\t0\t\t\t16384\n"
+    "legacy\t1\tturnip-legacy\tTurnip Legacy (Mesa) 26.3.1\t26.3.1\t29\t67\tb\t\tturnip-legacy\tturnip\t0\t\t\t16384\n"
+    "extra\t1\tfaux\tTurnip Faux123 1.3.1\t1.3.1\t29\t8\tc\t\tturnip-faux123\tturnip\t1\t\t\t16384\n"
+    "extra\t1\tstable\tStable Turnip v2 26.2.3\t26.2.3\t34\t678\td\t\tturnip-stable-v2\tturnip\t1\t\t\t16384\n"
+    "package\tpkg\tadreno build\t1.0\tSomeone\tturnip\t29\teeee\tlib.so\t\t\t\n"
+    "traits\tturnip-stable-v2\tsysmem gmem\t710 720 722 830\t\t830\twhitebelyash\n";
+
+void TestDriverOrderAndMemoryMode() {
+    std::vector<std::string> sent;
+    AndroidDriverPage driver([&sent](const std::string& command) { sent.push_back(command); });
+    driver.catalog = android_driver::Parse(kTurnipCatalog);
+    driver.device.api_level = 35;
+    driver.device.kgsl = true;
+    driver.device.chip_id = 0x44050001;
+    driver.device.page_size = 4096;
+    CHECK(driver.catalog.drivers.size() == 5);
+    if (driver.catalog.drivers.size() != 5) return;
+
+    std::vector<std::string> listed;
+    for (const android_driver::Entry* entry : DriversByName(driver.catalog)) listed.push_back(DriverChoiceLabel(driver.catalog, *entry));
+    CHECK(listed == std::vector<std::string>({"adreno build 1.0 (Imported)", "Stable Turnip v2 26.2.3", "Turnip (Mesa) 26.3.1",
+                                              "Turnip Faux123 1.3.1", "Turnip Legacy (Mesa) 26.3.1"}));
+    CHECK(driver.catalog.drivers[0].id == "turnip" && driver.catalog.Selected() && driver.catalog.Selected()->id == "stable");
+
+    const std::string portuguese = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (const char* line : {"GPU Memory Mode\tModo de memória da GPU", "GMEM (GPU Internal Memory)\tGMEM (Memória interna da GPU)",
+                             "SYSMEM (System Memory)\tSYSMEM (Memória do sistema)", "Automatic: chooses the appropriate",
+                             "GMEM: uses the GPU's internal memory", "SYSMEM: uses system memory"}) {
+        CHECK(portuguese.find(line) != std::string::npos);
+    }
+
+    const int display = PageIndex(PageId::kDisplay);
+    ImGuiID driver_combo = 0, memory_combo = 0;
+    const auto configure = [&](trg::LauncherConfig& config) {
+        config.mobile = MobileNavigation();
+        config.pages[size_t(display)].draw = [&](trg::Ui& page) {
+            driver.Rows(page);
+            driver_combo = ImGui::GetID("##gpu_driver");
+            memory_combo = ImGui::GetID("##gpu_memory_mode");
+        };
+    };
+    for (const LogicalWindow& window : {kPhonePortrait, kPhoneLandscape}) {
+        driver.catalog = android_driver::Parse(kTurnipCatalog);
+        driver.device.chip_id = 0x44050001;
+        driver.busy = false;
+        sent.clear();
+        HeadlessLauncher ui(window, 1.0f, display, configure);
+        WatchImGuiErrors();
+        ui.Frames(3);
+
+        const auto list = [](ImGuiID combo) -> ImGuiWindow* {
+            if (GImGui->OpenPopupStack.Size != 1) return nullptr;
+            const ImGuiPopupData& popup = GImGui->OpenPopupStack.back();
+            return popup.PopupId == ImHashStr("##ComboPopup", 0, combo) ? popup.Window : nullptr;
+        };
+        // What answers a finger down the middle of a window, so a hidden or clipped control is not found.
+        const auto column = [&ui](const ImGuiWindow* in) {
+            return ItemsDown(ui, in->Pos.x + in->Size.x * 0.5f, in->Pos.y, in->Pos.y + in->Size.y);
+        };
+        const auto find = [](const std::vector<HoverSpan>& spans, ImGuiID id) -> const HoverSpan* {
+            for (const HoverSpan& span : spans) {
+                if (span.id == id) return &span;
+            }
+            return nullptr;
+        };
+
+        driver.FocusSelector();
+        ui.Frames(3);
+        CHECK(GImGui->NavId == driver_combo);
+        ui.Key(ImGuiKey_GamepadDpadDown);
+        CHECK(GImGui->NavId == memory_combo);
+        ui.Key(ImGuiKey_GamepadFaceDown);
+        ImGuiWindow* options = list(memory_combo);
+        CHECK(options != nullptr);
+        if (!options) return;
+        const ImGuiID sysmem = options->GetID("SYSMEM (System Memory)");
+        for (int press = 0; press < 3 && GImGui->NavId != sysmem; ++press) ui.Key(ImGuiKey_GamepadDpadDown);
+        CHECK(GImGui->NavId == sysmem);
+        ui.Key(ImGuiKey_GamepadFaceDown);
+        CHECK(sent == std::vector<std::string>({"memory sysmem"}) && GImGui->OpenPopupStack.Size == 0);
+        driver.busy = false;
+
+        const auto tap = [&](const char* option, bool offered) {
+            const std::vector<HoverSpan> page = column(ui.PageBody());
+            const HoverSpan* combo = find(page, memory_combo);
+            CHECK(combo != nullptr);
+            if (!combo) return;
+            ui.Click(combo->rect.GetCenter());
+            ImGuiWindow* opened = list(memory_combo);
+            CHECK(opened != nullptr);
+            if (!opened) return;
+            const std::vector<HoverSpan> rows = column(opened);
+            const HoverSpan* row = find(rows, opened->GetID(option));
+            CHECK((row != nullptr) == offered);
+            if (row) ui.Click(row->rect.GetCenter());
+            if (GImGui->OpenPopupStack.Size > 0) ImGui::ClosePopupToLevel(0, false);
+            ui.Frames(2);
+            driver.busy = false;
+        };
+
+        const std::vector<HoverSpan> page = column(ui.PageBody());
+        const HoverSpan* above = find(page, driver_combo);
+        const HoverSpan* below = find(page, memory_combo);
+        CHECK(above != nullptr && below != nullptr && below == above + 1);
+
+        tap("GMEM (GPU Internal Memory)", false);
+        driver.device.chip_id = 0x43050a01;
+        ui.Frames(2);
+        sent.clear();
+        tap("GMEM (GPU Internal Memory)", true);
+        CHECK(sent == std::vector<std::string>({"memory gmem"}));
+        driver.catalog.memory_mode = "gmem";
+        sent.clear();
+        tap("Automatic (Recommended)", true);
+        CHECK(sent == std::vector<std::string>({"memory auto"}));
+
+        driver.catalog.request = "auto";
+        ui.Frames(2);
+        CHECK(find(column(ui.PageBody()), memory_combo) == nullptr);
+        CHECK(g_imgui_errors == 0);
+    }
+
+    driver.catalog = android_driver::Parse(kTurnipCatalog);
+    driver.busy = false;
+    HeadlessLauncher ui(kPhonePortrait, 1.0f, display, configure);
+    WatchImGuiErrors();
+    ui.Frames(3);
+    driver.OpenDetails();
+    ui.Frames(3);
+    ImGuiWindow* body = ui.Window("##gpu_driver_topics/##body_");
+    CHECK(body != nullptr);
+    if (!body) return;
+    body->StateStorage.SetInt(body->GetID("GPU Memory Mode"), 1);
+    ui.Frames(3);
+    // The explanation holds no control: the next thing that answers is the following topic.
+    const std::vector<HoverSpan> topics =
+        ItemsDown(ui, body->Pos.x + body->Size.x * 0.5f, body->Pos.y, body->Pos.y + body->Size.y);
+    bool explains_only = false;
+    for (size_t i = 0; i + 1 < topics.size(); ++i) {
+        if (topics[i].id == body->GetID("GPU Memory Mode")) explains_only = topics[i + 1].id == body->GetID("Automatic");
+    }
+    CHECK(explains_only);
+    CHECK(g_imgui_errors == 0);
+}
+
+std::vector<HoverSpan> RightColumnItems(HeadlessLauncher& ui) {
+    const ImGuiWindow* body = ui.PageBody();
+    return ItemsDown(ui, body->WorkRect.Max.x - 10.0f, body->InnerRect.Min.y + 2.0f, body->InnerRect.Max.y - 2.0f);
+}
+
+int ChildWindowsOfPage(const HeadlessLauncher& ui) {
+    int count = 0;
+    for (const ImGuiWindow* window : GImGui->Windows) {
+        count += window->Active && window->ParentWindow == ui.PageBody() && (window->Flags & ImGuiWindowFlags_ChildWindow);
+    }
+    return count;
+}
+
+// A launcher whose first page is `draw`, touch or desktop.
+std::unique_ptr<HeadlessLauncher> PageLauncher(const LogicalWindow& window, bool mobile,
+                                               const std::function<void(trg::Ui&)>& draw) {
+    return std::make_unique<HeadlessLauncher>(window, 1.0f, 0, [&](trg::LauncherConfig& config) {
+        if (mobile) config.mobile = MobileNavigation();
+        config.pages.front().draw = draw;
+    });
+}
+
+// Game Storage on the Android launcher in real frames with no window: internal storage alone until the activity lists
+// volumes, the Install Game confirmation picking the SD card when internal storage is too small, Back cancelling it, the
+// section's rows, the move's progress, and the card shown while the installation's SD card is absent.
+void TestAndroidStoragePage() {
+    namespace storage = android::storage;
+    const fs::path temp = fs::canonical(fs::temp_directory_path());
+    const std::string prefix = "dcp_storage_page_" + std::to_string(getpid()) + "_";
+    const fs::path base = temp / (prefix + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const bool created = fs::create_directory(base);
+    CHECK(created);
+    if (!created) return;
+    const fs::path game_dir = base / "files" / "game";
+    const fs::path sd_app = base / "sd" / "files";
+    fs::create_directories(game_dir);
+    fs::create_directories(sd_app);
+
+    std::vector<std::string> logged;
+    AndroidStoragePage page(game_dir, [&](const std::string& line) { logged.push_back(line); },
+                            [](const fs::path&) { return true; });
+    page.Refresh(false);
+    CHECK(page.volumes().size() == 1 && page.volumes()[0].id == storage::kInternalId && page.available());
+
+    const std::string listing = "volume\tinternal\tinternal\t0\t1\t" + std::to_string(64ull << 30) + "\t" +
+                                std::to_string(1ull << 30) + "\t" + Utf8(game_dir.parent_path()) + "\t\n" +
+                                "volume\tabcd-1234\tsd\t1\t1\t" + std::to_string(128ull << 30) + "\t" +
+                                std::to_string(100ull << 30) + "\t" + Utf8(sd_app) + "\tSD card\n";
+    page.SetVolumes(storage::ParseVolumes(listing));
+    CHECK(page.volumes().size() == 2);
+    StorageOffer offer;
+    offer.title = "Dragon's Crown Pro";
+    offer.region = "USA";
+    offer.version = "01.00";
+    offer.title_id = "CUSA10454";
+    offer.need = {8ull << 30, 1ull << 30, 0, storage::SourceKind::kPackage};
+    const std::vector<storage::Destination> plan = page.Plan(offer.need, true);
+    CHECK(plan.size() == 2 && !plan[0].usable() && plan[1].usable() && plan[1].volume->id == "abcd-1234");
+    for (const std::string& line : logged) CHECK(line.find(Utf8(base)) == std::string::npos);
+
+    StorageDecision last = StorageDecision::kNone;
+    std::string chosen;
+    MoveMeter meter;
+    meter.stage = 2;
+    meter.total = 4ull << 30;
+    bool moving = false;
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        page.Offer(offer);
+        CHECK(page.offering());
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& rows) {
+            if (moving) {
+                meter.done = meter.done + (64ull << 20);
+                rows.Row("Game files");
+                page.MoveProgress(rows, meter, ImGui::GetTime());
+                rows.EndRows();
+            }
+            page.Rows(rows, moving);
+            std::string id;
+            const StorageDecision decision = page.InstallDialog(rows, id);
+            if (decision != StorageDecision::kNone) {
+                last = decision;
+                chosen = id;
+            }
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        CHECK(!GImGui->OpenPopupStack.empty());
+        ui->Key(ImGuiKey_Escape);
+        CHECK(last == StorageDecision::kCancel && chosen.empty() && !page.offering());
+        moving = true;
+        ui->Frames(30);
+        moving = false;
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f && !ui->QuitAsked());
+        last = StorageDecision::kNone;
+    }
+    bool offered_sd = false, internal_short = false;
+    for (const std::string& line : logged) {
+        offered_sd = offered_sd || line.find("offer <sd-card abcd...>") != std::string::npos;
+        internal_short = internal_short || (line.find("offer <internal-storage>") != std::string::npos &&
+                                            line.find("not usable") != std::string::npos);
+    }
+    CHECK(offered_sd && internal_short);
+
+    // The SD card that holds the installation is removed: the card with Retry and Change Location, nothing installed
+    // anywhere else, and the location's name kept. Change Location only explains and offers a reinstall: cancelling it
+    // leaves the record, the card's folder and the old copy's listing exactly as they were.
+    std::string error;
+    storage::Record on_sd;
+    on_sd.volume = "abcd-1234";
+    on_sd.kind = storage::VolumeKind::kSdCard;
+    on_sd.storage_id = storage::NewStorageId();
+    on_sd.root = storage::ExternalRoot(sd_app, on_sd.storage_id);
+    WriteAll(on_sd.root / storage::kMarkerFile, "storage_id=" + on_sd.storage_id + "\nvolume=abcd-1234\n");
+    CHECK(storage::WriteRecord(game_dir, on_sd, error));
+    storage::Record older = on_sd;
+    older.storage_id = storage::NewStorageId();
+    older.root = storage::ExternalRoot(sd_app, older.storage_id);
+    CHECK(storage::AddRetired(game_dir, older, error));
+    const std::string record_before = ReadAll(game_dir / storage::kRecordFile);
+    page.SetVolumes(storage::ParseVolumes(listing.substr(0, listing.find("volume\tabcd"))));
+    page.Refresh(true);
+    CHECK(!page.available() && page.location().state == storage::State::kMissing && page.LocationName() == "SD Card");
+    CHECK(page.retired().size() == 1 && !page.retired()[0].present);
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        ImRect change;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& rows) {
+            page.UnavailableCard(rows);
+            if (!ImGui::IsPopupOpen("##change_location")) change = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            page.Rows(rows, false);
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f);
+        ui->Click(change.GetCenter());
+        CHECK(!GImGui->OpenPopupStack.empty());
+        ui->Frames(4);
+        ui->Key(window.width < window.height ? ImGuiKey_Escape : ImGuiKey_GamepadFaceRight);
+        CHECK(GImGui->OpenPopupStack.empty() && g_imgui_errors == 0 && !ui->QuitAsked());
+    }
+    CHECK(!page.TakeLocationChange() && !page.TakeRetiredRemoval());
+    CHECK(ReadAll(game_dir / storage::kRecordFile) == record_before);
+    CHECK(fs::is_regular_file(on_sd.root / storage::kMarkerFile) && storage::ReadRetired(game_dir).size() == 1);
+    CHECK(!fs::exists(game_dir / "prepared"));
+
+    // The card is back with two old copies: each has its own row and confirmation, dismissing removes nothing, and
+    // confirming only asks for the removal of that copy. The window is tall enough to show every row.
+    storage::Record second = on_sd;
+    second.storage_id = storage::NewStorageId();
+    second.root = storage::ExternalRoot(sd_app, second.storage_id);
+    CHECK(storage::AddRetired(game_dir, second, error));
+    for (const storage::Record& copy : {older, second}) {
+        WriteAll(copy.root / storage::kMarkerFile, "storage_id=" + copy.storage_id + "\nvolume=abcd-1234\n");
+    }
+    page.SetVolumes(storage::ParseVolumes(listing));
+    page.Refresh(true);
+    CHECK(page.available() && page.retired().size() == 2 && page.retired()[0].present && page.retired()[1].present);
+    {
+        const std::unique_ptr<HeadlessLauncher> ui =
+            PageLauncher(LogicalWindow{411, 2000}, true, [&](trg::Ui& rows) { page.Rows(rows, false); });
+        WatchImGuiErrors();
+        ui->Frames(30);
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f);
+        const ImRect body = ui->PageBody()->Rect();
+        std::map<ImGuiID, ImVec2> confirmations;
+        for (float y = body.Min.y + 5.0f; y < body.Max.y && confirmations.size() < 2; y += 10.0f) {
+            const ImVec2 at(body.Min.x + body.GetWidth() * 0.6f, y);
+            ui->Click(at);
+            if (GImGui->OpenPopupStack.empty()) continue;
+            const ImGuiPopupData& popup = GImGui->OpenPopupStack.back();
+            if (popup.Window && std::string_view(popup.Window->Name).starts_with("##confirm")) {
+                confirmations.emplace(popup.PopupId, at);
+            }
+            ui->Key(ImGuiKey_Escape);
+            CHECK(GImGui->OpenPopupStack.empty());
+        }
+        CHECK(confirmations.size() == 2 && !page.TakeRetiredRemoval() && !ui->QuitAsked());
+        if (confirmations.size() == 2) {
+            ui->Click(confirmations.begin()->second);
+            ui->Frames(2);
+            CHECK(!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window);
+            if (!GImGui->OpenPopupStack.empty() && GImGui->OpenPopupStack.back().Window) {
+                const ImGuiWindow* popup = GImGui->OpenPopupStack.back().Window;
+                ui->Click(ImVec2(popup->Pos.x + popup->WindowPadding.x + 20.0f,
+                                 popup->Pos.y + popup->Size.y - popup->WindowPadding.y - 10.0f));
+            }
+            const std::optional<std::string> removal = page.TakeRetiredRemoval();
+            CHECK(removal && (*removal == older.storage_id || *removal == second.storage_id));
+            CHECK(GImGui->OpenPopupStack.empty() && g_imgui_errors == 0);
+        }
+    }
+    CHECK(fs::is_regular_file(older.root / storage::kMarkerFile) && fs::is_regular_file(second.root / storage::kMarkerFile));
+    CHECK(ReadAll(game_dir / storage::kRecordFile) == record_before);
+
+    const fs::path real = fs::canonical(base);
+    const bool isolated = real == base && real.parent_path() == temp && real.filename().string().starts_with(prefix);
+    CHECK(isolated);
+    if (isolated) fs::remove_all(real);
+}
+
+void TestDriverCatalogLoading() {
+    std::vector<std::string> sent, logged;
+    const auto make = [&] {
+        sent.clear();
+        logged.clear();
+        return AndroidDriverPage([&sent](const std::string& command) { sent.push_back(command); },
+                                 [&logged](const std::string& reason) { logged.push_back(reason); });
+    };
+    const double limit = AndroidDriverPage::kAnswerSeconds;
+    {
+        AndroidDriverPage driver = make();
+        driver.Poll(10.0);
+        driver.Poll(10.1);
+        CHECK(sent == std::vector<std::string>{"refresh"} && driver.busy && driver.failure().empty());
+        CHECK(driver.Receive(true, kSampleCatalog, "") && driver.catalog.known && !driver.busy && driver.failure().empty());
+        driver.Poll(10.0 + limit * 3);
+        CHECK(sent.size() == 1 && logged.empty() && driver.catalog.drivers.size() == 4);
+        CHECK(!driver.Receive(false, "", "the driver could not be selected"));
+        CHECK(driver.catalog.drivers.size() == 4 && driver.failure().empty() && logged.size() == 1);
+    }
+    {
+        AndroidDriverPage driver = make();
+        driver.Poll(0.0);
+        CHECK(!driver.Receive(true, "", "") && !driver.busy && !driver.failure().empty() && logged.size() == 1);
+    }
+    {
+        AndroidDriverPage driver = make();
+        driver.Poll(0.0);
+        CHECK(!driver.Receive(true, "not a catalog\n", "") && !driver.catalog.known && !driver.failure().empty());
+    }
+    {
+        AndroidDriverPage driver = make();
+        driver.Poll(0.0);
+        CHECK(!driver.Receive(false, "", "java.io.IOException: no space left"));
+        CHECK(driver.failure() == "java.io.IOException: no space left" && logged.back() == driver.failure());
+    }
+    {
+        AndroidDriverPage driver = make();
+        driver.Poll(5.0);
+        driver.Poll(6.0);
+        driver.Poll(5.0 + limit - 1.0);
+        CHECK(driver.busy && driver.failure().empty());
+        driver.Poll(6.0 + limit);
+        CHECK(!driver.busy && !driver.failure().empty() && logged.size() == 1);
+        CHECK(driver.Receive(true, kSampleCatalog, "") && driver.failure().empty() && driver.catalog.known);
+    }
+    {
+        AndroidDriverPage driver = make();
+        driver.Command("import");
+        driver.Poll(0.0);
+        driver.Poll(limit * 10);
+        CHECK(driver.busy && logged.empty());
+    }
+
+    // The section itself: reading, then the failure with its Retry, through a rotation.
+    AndroidDriverPage driver = make();
+    const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(kPhonePortrait, true, [&](trg::Ui& page) {
+        driver.Poll(ImGui::GetTime());
+        driver.Rows(page);
+    });
+    WatchImGuiErrors();
+    ui->Frames(3);
+    CHECK(sent == std::vector<std::string>{"refresh"} && driver.busy && !driver.catalog.known);
+    ui->Resize(kPhoneLandscape);
+    ui->Frames(3);
+    CHECK(sent.size() == 1 && driver.busy && ui->PageBody()->ScrollMax.x == 0.0f);
+    CHECK(!driver.Receive(false, "", "no catalog"));
+    ui->Frames(3);
+    for (int rows = 0; rows < 4 && sent.size() == 1; ++rows) {
+        const ImGuiID label = ImHashStr("The installed drivers could not be listed", 0, RowsTableId(ui->PageBody(), rows));
+        ImGui::ActivateItemByID(ImHashStr("Retry", 0, label));
+        ui->Frames(3);
+    }
+    CHECK(sent == (std::vector<std::string>{"refresh", "refresh"}) && driver.busy && driver.failure().empty());
+    CHECK(driver.Receive(true, kSampleCatalog, ""));
+    ui->Resize(kPhonePortrait);
+    ui->Frames(3);
+    CHECK(driver.catalog.known && g_imgui_errors == 0 && !ui->QuitAsked());
+
+    // Back from the game the launcher is new, so it asks again.
+    AndroidDriverPage again = make();
+    again.Poll(0.0);
+    CHECK(sent == std::vector<std::string>{"refresh"});
+
+    const fs::path source(DCP_SOURCE_DIR);
+    const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
+    CHECK(launcher.find("driver_.send") == std::string::npos && launcher.find("SendDriverCommand(command);") != std::string::npos);
+    CHECK(ReadAll(source / "android/app/src/main/java/io/github/dragonscrownpropc/LauncherActivity.java")
+              .find("catch (IOException | RuntimeException | LinkageError") != std::string::npos);
+}
+
+void TestHeaderSponsorButton() {
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape, LogicalWindow{320, 640}}) {
+        float reserved = -1.0f;
+        HeadlessLauncher ui(window, 1.0f, 0, [&](trg::LauncherConfig& config) {
+            config.mobile = MobileNavigation();
+            config.sponsor = {"Sponsor on GitHub", "https://example.invalid/sponsor", ImTextureID{}};
+            config.branding.background = [&reserved](const trg::HeaderContext& header) { reserved = header.reserved_right; };
+        });
+        WatchImGuiErrors();
+        ui.Frames(3);
+        const ImGuiWindow* root = ExactWindow("##trg_launcher");
+        CHECK(root != nullptr);
+        if (!root) continue;
+        const float corner = trg::layout::mobile::kHeaderButtonGap;
+        ImGui::GetIO().AddMousePosEvent(window.width - corner - 24.0f, corner + 24.0f);
+        ui.Frames(2);
+        const ImGuiID button = ImHashStr("##sponsor_header", 0, root->ID);
+        CHECK(GImGui->HoveredId == button);
+        for (const ImVec2 inside : {ImVec2(window.width - corner - 46.0f, corner + 2.0f),
+                                    ImVec2(window.width - corner - 2.0f, corner + 46.0f)}) {
+            ImGui::GetIO().AddMousePosEvent(inside.x, inside.y);
+            ui.Frames(2);
+            CHECK(GImGui->HoveredId == button);
+        }
+        CHECK(reserved >= 48.0f + corner);
+        CHECK(g_imgui_errors == 0);
+    }
+
+    // The desktop keeps its footer button and gives the header art the whole width.
+    float reserved = -1.0f;
+    HeadlessLauncher desktop(LogicalWindow{1280, 720}, 1.0f, 0, [&](trg::LauncherConfig& config) {
+        config.sponsor = {"Sponsor on GitHub", "https://example.invalid/sponsor", ImTextureID{}};
+        config.branding.background = [&reserved](const trg::HeaderContext& header) { reserved = header.reserved_right; };
+    });
+    desktop.Frames(3);
+    const ImGuiWindow* root = ExactWindow("##trg_launcher");
+    ImGui::GetIO().AddMousePosEvent(1280.0f - 32.0f, 32.0f);
+    desktop.Frames(2);
+    CHECK(root && GImGui->HoveredId != ImHashStr("##sponsor_header", 0, root->ID) && reserved == 0.0f);
+
+    const std::string trg = ReadAll(fs::path(DCP_SOURCE_DIR) / "third_party" / "trg-launcher" / "src" / "launcher.cpp");
+    const std::string footer = Between(trg, "void Launcher::DrawFooter(", "void Launcher::DrawPlayButton(");
+    CHECK(footer.find("!config_.mobile.enabled") != std::string::npos);
+    const std::string header = Between(trg, "void Launcher::DrawHeaderSponsor(", "void Launcher::DrawSidebar(");
+    CHECK(header.find("ImGuiItemFlags_NoNavDefaultFocus") != std::string::npos && header.find("ImGuiItemFlags_NoNav,") == std::string::npos);
+    CHECK(header.find("ImGui::SetItemTooltip(") != std::string::npos && header.find("OpenUrl(sponsor.url)") != std::string::npos);
+}
+
+// The label sits in the middle of its button, also one too short for the text plus the touch padding.
+void TestPlayLabelCentred() {
+    for (const ImVec2 size : {ImVec2(220, 48), ImVec2(300, 30), ImVec2(130, 64)}) {
+        ImRect button, label;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(kPhonePortrait, true, [&](trg::Ui& page) {
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            const int first = draw->VtxBuffer.Size;
+            page.ActionButton("PLAY", size);
+            button = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+            label = ImRect(FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX);
+            const ImVec2 white = ImGui::GetDrawListSharedData()->TexUvWhitePixel;
+            for (int i = first; i < draw->VtxBuffer.Size; ++i) {
+                const ImDrawVert& v = draw->VtxBuffer[i];
+                if (std::fabs(v.uv.x - white.x) > 1e-5f || std::fabs(v.uv.y - white.y) > 1e-5f) label.Add(v.pos);
+            }
+        });
+        ImGui::GetStyle().AntiAliasedLinesUseTex = false; // every vertex off the white pixel is then a glyph
+        ui->Frames(3);
+        CHECK(label.Min.x < label.Max.x);
+        CHECK(std::fabs(label.GetCenter().x - button.GetCenter().x) <= 2.0f);
+        CHECK(std::fabs(label.GetCenter().y - button.GetCenter().y) <= 2.0f);
+    }
+    const fs::path source(DCP_SOURCE_DIR);
+    CHECK(ReadAll(source / "launcher" / "home_page.cpp").find("ui.ActionButton(") != std::string::npos);
+    const std::string trg = ReadAll(source / "third_party" / "trg-launcher" / "src" / "launcher.cpp");
+    const std::string play = Between(trg, "void Launcher::DrawPlayButton(", "void Launcher::DrawNavBar(");
+    CHECK(play.find("layout::CenteredTop(p.y + size.y * 0.5f, CapCenter(config_.fonts.bold, fs))") != std::string::npos);
+}
+
+// DCP-MGBAAJ: the Android launcher's Off | On switch over the game screen's own settings file.
+void TestOnScreenControllerRow() {
+    const fs::path base = fs::temp_directory_path() / ("dcp_on_screen_controller_" + std::to_string(getpid()));
+    const fs::path file = dcp::OnScreenControllerFile(base / "game" / "user");
+    CHECK(file == base / "touch" / "controls.properties");
+    const struct { const char* saved; bool on; } cases[] = {{nullptr, true},         {"opacity=0.5\n", true},
+                                                            {"mode=auto\n", true},   {"mode=on\n", true},
+                                                            {"mode=off\n", false},   {"mode=sideways\n", true}};
+    for (const auto& entry : cases) {
+        fs::remove_all(base);
+        if (entry.saved) {
+            fs::create_directories(file.parent_path());
+            WriteAll(file, entry.saved);
+        }
+        CHECK(dcp::OnScreenControllerOn(trg::TextFileSettings(dcp::Utf8(file))) == entry.on);
+    }
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        fs::remove_all(base);
+        trg::TextFileSettings touch(dcp::Utf8(file));
+        ImRect on;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& page) {
+            dcp::OnScreenControllerRow(page, touch);
+            on = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        });
+        ui->Frames(3);
+        ui->Click(on.GetCenter());
+        CHECK(!fs::exists(file)); // already On: nothing is written
+        const ImVec2 off(on.Min.x - 6.0f - on.GetWidth() * 0.5f, on.GetCenter().y);
+        ui->Click(off);
+        CHECK(ReadAll(file).find("mode = off\n") != std::string::npos);
+        ui->Click(on.GetCenter());
+        CHECK(ReadAll(file).find("mode = on\n") != std::string::npos && ReadAll(file).find("auto") == std::string::npos);
+    }
+    WriteAll(file, "#saved by the game\nmode=auto\nopacity=0.7\nlayout.x.l1=10.0\n");
+    trg::TextFileSettings touch(dcp::Utf8(file));
+    touch.Set("mode", "off");
+    CHECK(touch.Save() && ReadAll(file) == "#saved by the game\nmode = off\nopacity=0.7\nlayout.x.l1=10.0\n");
+    fs::remove_all(base);
+
+    const fs::path source(DCP_SOURCE_DIR);
+    const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
+    const std::string controls = Between(launcher, "void PageControls(trg::Ui& ui) {", "ui.Toggle(\"Controller Rumble\"");
+    CHECK(controls.find("#ifdef __ANDROID__") < controls.find("dcp::OnScreenControllerRow(ui, *on_screen_controller_);"));
+    const std::string portuguese = ReadAll(source / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (const char* text : {dcp::kOnScreenControllerName, dcp::kOnScreenControllerHelp, dcp::kOnScreenControllerNotSaved}) {
+        CHECK(portuguese.find(std::string("\n") + text + "\t") != std::string::npos);
+    }
+}
+
+// DCP-LH2J25: Show Settings Button shares the game screen's file with the On-screen Controller and never touches it.
+void TestSettingsButtonRow() {
+    const fs::path base = fs::temp_directory_path() / ("dcp_settings_button_" + std::to_string(getpid()));
+    const fs::path file = dcp::OnScreenControllerFile(base / "game" / "user");
+    const struct { const char* saved; bool on; } cases[] = {
+        {nullptr, true},
+        {"opacity=0.5\n", true},
+        {"settings_button=on\n", true},
+        {"settings_button=off\n", false},
+        {"settings_button=sideways\n", true},
+        {"mode=off\n", true},
+        {"mode=off\nsettings_button=off\n", false}};
+    for (const auto& entry : cases) {
+        fs::remove_all(base);
+        if (entry.saved) {
+            fs::create_directories(file.parent_path());
+            WriteAll(file, entry.saved);
+        }
+        CHECK(dcp::SettingsButtonOn(trg::TextFileSettings(dcp::Utf8(file))) == entry.on);
+    }
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        fs::remove_all(base);
+        trg::TextFileSettings touch(dcp::Utf8(file));
+        ImRect on;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, true, [&](trg::Ui& page) {
+            dcp::SettingsButtonRow(page, touch);
+            on = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        });
+        ui->Frames(3);
+        ui->Click(on.GetCenter());
+        CHECK(!fs::exists(file));
+        const ImVec2 off(on.Min.x - 6.0f - on.GetWidth() * 0.5f, on.GetCenter().y);
+        ui->Click(off);
+        CHECK(ReadAll(file).find("settings_button = off\n") != std::string::npos && ReadAll(file).find("mode") == std::string::npos);
+        ui->Click(on.GetCenter());
+        CHECK(ReadAll(file).find("settings_button = on\n") != std::string::npos);
+    }
+
+    fs::remove_all(base);
+    fs::create_directories(file.parent_path());
+    WriteAll(file, "#saved by the game\nmode=off\nsettings_button=on\nopacity=0.7\nlayout.x.l1=10.0\n");
+    trg::TextFileSettings touch(dcp::Utf8(file));
+    touch.Set("settings_button", "off");
+    CHECK(touch.Save() && ReadAll(file) == "#saved by the game\nmode=off\nsettings_button = off\nopacity=0.7\nlayout.x.l1=10.0\n");
+    CHECK(!dcp::OnScreenControllerOn(touch) && !dcp::SettingsButtonOn(touch));
+
+    WriteAll(file, "settings_button=on\nopacity=0.7\n");
+    trg::TextFileSettings stale(dcp::Utf8(file));
+    int drawn = 5;
+    WriteAll(file, "settings_button=off\nopacity=0.9\n");
+    dcp::ReloadTouchSettingsOnEntry(stale, 6, drawn);
+    CHECK(dcp::SettingsButtonOn(stale) && drawn == 6);
+    dcp::ReloadTouchSettingsOnEntry(stale, 40, drawn);
+    CHECK(!dcp::SettingsButtonOn(stale) && drawn == 40);
+    stale.Set("mode", "off");
+    CHECK(stale.Save() && ReadAll(file).find("opacity=0.9") != std::string::npos &&
+          ReadAll(file).find("settings_button=off") != std::string::npos);
+    fs::remove_all(base);
+
+    const fs::path source(DCP_SOURCE_DIR);
+    const std::string launcher = ReadAll(source / "launcher" / "launcher.cpp");
+    const std::string controls = Between(launcher, "void PageControls(trg::Ui& ui) {", "ui.Toggle(\"Controller Rumble\"");
+    const size_t row = controls.find("dcp::SettingsButtonRow(ui, *on_screen_controller_);");
+    CHECK(row != std::string::npos && controls.find("#ifdef __ANDROID__") < row && row < controls.find("#endif") &&
+          controls.find("dcp::OnScreenControllerRow(ui, *on_screen_controller_);") < row &&
+          controls.find("dcp::ReloadTouchSettingsOnEntry(") < controls.find("dcp::OnScreenControllerRow("));
+    const std::string portuguese = ReadAll(source / "launcher" / "localization" / "pt_br_ui_text.cpp");
+    for (const char* text : {dcp::kSettingsButtonName, dcp::kSettingsButtonHelp, dcp::kSettingsButtonNotSaved}) {
+        CHECK(portuguese.find(std::string("\n") + text + "\t") != std::string::npos);
+    }
+}
+
+void TestTouchSponsorCard() {
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape}) {
+        HeadlessLauncher ui(window, 1.0f, 0, [&](trg::LauncherConfig& config) {
+            config.mobile = MobileNavigation();
+            config.sponsor = {"Sponsor on GitHub", "https://example.invalid/sponsor", ImTextureID{}};
+            config.pages.front().draw = [](trg::Ui& page) {
+                page.Centered("Dragon's Crown Pro", trg::layout::kTextSection, page.theme().accent);
+                page.SponsorCard("Support the project", "This free, open-source project is developed in my spare time.");
+            };
+        });
+        WatchImGuiErrors();
+        ui.Frames(3);
+        const ImGuiWindow* body = ui.PageBody();
+        const float middle = (body->WorkRect.Min.x + body->WorkRect.Max.x) * 0.5f;
+        const std::vector<HoverSpan> items = ItemsDown(ui, middle, body->InnerRect.Min.y + 2.0f, body->InnerRect.Max.y - 2.0f);
+        CHECK(items.size() == 1); // the button; no repeated address under it
+        if (!items.empty()) {
+            CHECK(std::fabs(items[0].rect.GetCenter().x - middle) <= 3.0f);
+            CHECK(items[0].rect.GetHeight() >= 40.0f && items[0].rect.GetWidth() < body->WorkRect.GetWidth());
+        }
+        CHECK(body->ScrollMax.x == 0.0f && g_imgui_errors == 0 && !ui.QuitAsked());
+    }
+}
+
+// Content wider than the page never gives it a horizontal scroll.
+void TestNoSidewaysPageScroll() {
+    for (const bool mobile : {true, false}) {
+        const std::unique_ptr<HeadlessLauncher> ui =
+            PageLauncher(mobile ? kPhonePortrait : LogicalWindow{900, 648}, mobile, [](trg::Ui&) { ImGui::Dummy(ImVec2(3000, 40)); });
+        ui->Frames(4);
+        CHECK(ui->PageBody()->ScrollMax.x == 0.0f);
+    }
+}
+
+std::vector<LobbyPlayer> SampleLobbyPlayers() {
+    std::vector<LobbyPlayer> players(30);
+    for (size_t i = 0; i < players.size(); ++i) {
+        players[i].player = "handle" + std::to_string(i);
+        players[i].name = "Player with a fairly long name " + std::to_string(i);
+        players[i].version = "2.0.0";
+    }
+    players[1].relation = LobbyRelation::kPending;
+    players[2].relation = LobbyRelation::kFriend;
+    players[3].relation = LobbyRelation::kIncoming;
+    return players;
+}
+
+void TestLobbyAndFriendRows() {
+    const std::vector<LobbyPlayer> players = SampleLobbyPlayers();
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape, LogicalWindow{300, 700}, LogicalWindow{1280, 720}}) {
+        const bool mobile = window.width != 1280.0f;
+        std::vector<std::string> added, declined;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, mobile, [&](trg::Ui& page) {
+            DrawLobbyRows(page, players, {[&](const std::string& p) { added.push_back(p); },
+                                          [&](const std::string& p) { declined.push_back(p); }});
+            page.EndRows();
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        const ImGuiWindow* body = ui->PageBody();
+        CHECK(body->ScrollMax.x == 0.0f && ChildWindowsOfPage(*ui) == 0);
+        CHECK(body->ScrollMax.y > 0.0f); // the page itself scrolls through the whole list
+        const std::vector<HoverSpan> items = RightColumnItems(*ui);
+        CHECK(!items.empty());
+        if (items.empty()) continue;
+        const HoverSpan& first = items.front();
+        CHECK(body->WorkRect.Max.x - first.rect.Max.x <= 6.0f);
+        CHECK(first.rect.GetWidth() < body->WorkRect.GetWidth() * (window.width < 320.0f ? 1.01f : 0.6f));
+        if (mobile) CHECK(first.rect.GetHeight() >= 40.0f && first.rect.GetWidth() >= 40.0f && first.rect.GetWidth() <= 56.0f);
+        ui->Click(first.rect.GetCenter());
+        CHECK(added == std::vector<std::string>{"handle0"} && declined.empty());
+        CHECK(g_imgui_errors == 0);
+    }
+
+    std::vector<OnlinePlayer> friends(10);
+    for (size_t i = 0; i < friends.size(); ++i) {
+        friends[i].account = "account" + std::to_string(i);
+        friends[i].name = "Friend " + std::to_string(i);
+    }
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape, LogicalWindow{1280, 720}}) {
+        std::vector<std::string> removed, cancelled;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, window.width != 1280.0f, [&](trg::Ui& page) {
+            DrawFriendRows(page, {}, friends, {[&](const std::string& a) { cancelled.push_back(a); },
+                                               [&](const std::string& a) { removed.push_back(a); }});
+            page.EndRows();
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        CHECK(ui->PageBody()->ScrollMax.x == 0.0f && ChildWindowsOfPage(*ui) == 0);
+        const std::vector<HoverSpan> items = RightColumnItems(*ui);
+        CHECK(!items.empty());
+        if (items.empty()) continue;
+        ui->Click(items.front().rect.GetCenter());
+        CHECK(removed == std::vector<std::string>{"account0"} && cancelled.empty() && g_imgui_errors == 0);
+    }
+}
+
+// The unified Lobby at every display scale and on phones: every project in one list, each row with its icon, and the filter
+// only hides rows; nothing scrolls sideways and the filter's buttons are reachable.
+void TestLobbyProjectFilter() {
+    std::vector<LobbyPlayer> players = SampleLobbyPlayers();
+    const ClientProject projects[] = {ClientProject::kOpenCrown, ClientProject::kDragon, ClientProject::kOther, ClientProject::kUnknown};
+    for (size_t i = 0; i < players.size(); ++i) {
+        players[i].client_listed = players[i].platform_listed = true;
+        players[i].project = projects[i % 4];
+        if (i % 4 >= 2) players[i].version.clear();
+        players[i].platform = i % 2 ? "Android" : "Steam Deck";
+        players[i].relation = LobbyRelation::kNone;
+    }
+    struct Case {
+        LogicalWindow window;
+        float scale;
+        bool mobile;
+    };
+    std::map<std::string, std::set<int>> requested;
+    std::map<std::string, bool> in_color;
+    SetClientIconSource([&](const FileIconAsset& icon, int pixels) {
+        requested[icon.file].insert(pixels);
+        in_color[icon.file] = icon.original_colors;
+        return ImTextureID(1);
+    });
+    int smallest_icon = 0;
+    for (const Case c : {Case{{1280, 720}, 1.0f, false}, Case{{1280, 720}, 1.5f, false}, Case{{1280, 720}, 2.25f, false},
+                         Case{kPhonePortrait, 1.0f, true}, Case{kPhoneLandscape, 1.0f, true}}) {
+        LobbyFilter filter = LobbyFilter::kOpenCrown;
+        std::vector<std::string> added;
+        requested.clear();
+        const auto ui = std::make_unique<HeadlessLauncher>(c.window, c.scale, 0, [&](trg::LauncherConfig& config) {
+            if (c.mobile) config.mobile = MobileNavigation();
+            config.pages.front().draw = [&](trg::Ui& page) {
+                DrawLobbyRows(page, players, {[&](const std::string& p) { added.push_back(p); }, [](const std::string&) {}},
+                              &filter);
+                page.EndRows();
+            };
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        const ImGuiWindow* body = ui->PageBody();
+        CHECK(body->ScrollMax.x == 0.0f && ChildWindowsOfPage(*ui) == 0 && g_imgui_errors == 0);
+        const std::vector<HoverSpan> left = ItemsDown(*ui, body->WorkRect.Min.x + 6.0f, body->InnerRect.Min.y + 2.0f,
+                                                      body->InnerRect.Max.y - 2.0f);
+        CHECK(!left.empty());
+        float filter_bottom = 0.0f;
+        for (const HoverSpan& option : left) filter_bottom = std::max(filter_bottom, option.rect.Max.y);
+        std::vector<HoverSpan> actions;
+        for (const HoverSpan& item : RightColumnItems(*ui)) {
+            if (item.rect.Min.y >= filter_bottom) actions.push_back(item);
+        }
+        CHECK(!actions.empty());
+        if (!actions.empty()) ui->Click(actions.front().rect.GetCenter());
+        CHECK(added == std::vector<std::string>{"handle0"});
+        if (actions.size() > 1) {
+            ui->Click(actions[1].rect.GetCenter());
+            CHECK(added == (std::vector<std::string>{"handle0", "handle4"}));
+        }
+        if (!left.empty()) {
+            if (c.mobile) CHECK(left.front().rect.GetHeight() >= 40.0f);
+            ui->Click(left.front().rect.GetCenter()); // "All"
+        }
+        CHECK(filter == LobbyFilter::kAll && g_imgui_errors == 0);
+
+        // After "All" every project's rows are drawn: the three icons are asked for in one size, in colour for the projects'
+        // official artwork and as the plain mask for the neutral one.
+        ui->Frames(3);
+        CHECK(requested.size() == 3 && requested.count("app-icon.svg") && requested.count("opencrown.svg") && requested.count("avatar.svg"));
+        if (requested.size() == 3) {
+            const std::set<int>& crown = requested["opencrown.svg"];
+            CHECK(requested["app-icon.svg"] == crown);
+            CHECK(std::includes(crown.begin(), crown.end(), requested["avatar.svg"].begin(), requested["avatar.svg"].end()));
+            CHECK(in_color["app-icon.svg"] && in_color["opencrown.svg"] && !in_color["avatar.svg"]);
+            const int side = *requested["opencrown.svg"].begin();
+            CHECK(*requested["opencrown.svg"].rbegin() >= side && side >= 10);
+            CHECK(smallest_icon == 0 || c.scale <= 1.0f || side > smallest_icon);
+            if (c.scale == 1.0f && !c.mobile) smallest_icon = side;
+        }
+    }
+    SetClientIconSource([](const FileIconAsset&, int) { return ImTextureID{}; });
+    {
+        const auto ui = std::make_unique<HeadlessLauncher>(kPhonePortrait, 1.0f, 0, [&](trg::LauncherConfig& config) {
+            config.mobile = MobileNavigation();
+            config.pages.front().draw = [&](trg::Ui& page) {
+                LobbyFilter all = LobbyFilter::kAll;
+                DrawLobbyRows(page, players, {[](const std::string&) {}, [](const std::string&) {}}, &all);
+                page.EndRows();
+            };
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+        CHECK(g_imgui_errors == 0 && ui->PageBody()->ScrollMax.x == 0.0f);
+    }
+    SetClientIconSource({});
+}
+
+void TestLobbyHeading() {
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape, LogicalWindow{300, 700}, LogicalWindow{1280, 720}}) {
+        for (const float text_scale : {1.0f, 1.3f}) {
+            const bool mobile = window.width != 1280.0f;
+            ImRect title;
+            int pressed = 0;
+            float bottom = 0.0f;
+            const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, mobile, [&](trg::Ui& page) {
+                const std::string text = "Players in Lobby (100)";
+                ImGui::PushFont(page.fonts().semibold, trg::layout::kTextSection);
+                const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+                ImGui::PopFont();
+                const ImVec2 start = ImGui::GetCursorScreenPos();
+                pressed += DrawLobbyHeading(page, {text, "Updated 12 min ago", false, true});
+                const float top = start.y + trg::layout::kSectionGap;
+                title = ImRect(start.x, top, start.x + size.x, top + size.y);
+                bottom = ImGui::GetCursorScreenPos().y;
+            });
+            ImGui::GetStyle().FontScaleMain = text_scale;
+            WatchImGuiErrors();
+            ui->Frames(4);
+            const std::vector<HoverSpan> items = RightColumnItems(*ui);
+            CHECK(items.size() == 1);
+            if (items.size() != 1) continue;
+            const ImRect button = items[0].rect;
+            CHECK(button.Min.x >= title.Max.x || button.Min.y >= title.Max.y - 1.0f);
+            CHECK(button.Max.y <= bottom + 1.0f && button.Max.x <= ui->PageBody()->WorkRect.Max.x + 1.0f);
+            if (mobile) CHECK(button.GetHeight() >= 40.0f && button.GetWidth() <= button.GetHeight() + 4.0f);
+            else CHECK(button.GetWidth() > button.GetHeight());
+            ui->Click(button.GetCenter());
+            CHECK(pressed == 1 && ui->PageBody()->ScrollMax.x == 0.0f && g_imgui_errors == 0);
+        }
+    }
+}
+
+struct SwitchSpot {
+    ImVec2 off, on;
+};
+
+// The segments of the switch `key` as drawn now: On as the rightmost control of its row, Off found to its left.
+std::optional<SwitchSpot> FindSwitch(HeadlessLauncher& ui, const char* key) {
+    constexpr int kOff = 0, kOn = 1;
+    const ImGuiWindow* body = ui.PageBody();
+    for (const HoverSpan& item : RightColumnItems(ui)) {
+        for (int table = 0; table < 12; ++table) {
+            const ImGuiID buttons = ImHashStr(key, 0, RowsTableId(body, table));
+            if (item.id != ImHashStr("On", 0, ImHashData(&kOn, sizeof kOn, buttons))) continue;
+            const ImGuiID off = ImHashStr("Off", 0, ImHashData(&kOff, sizeof kOff, buttons));
+            const float y = item.rect.GetCenter().y;
+            for (float x = item.rect.Min.x - 2.0f; x > body->InnerRect.Min.x; x -= 2.0f) {
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                ui.Frames();
+                if (GImGui->HoveredId == off) return SwitchSpot{ImVec2(x - 4.0f, y), item.rect.GetCenter()};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<ImVec2> FindOnlineTab(HeadlessLauncher& ui, OnlineTab tab) {
+    const int index = static_cast<int>(tab);
+    const ImGuiWindow* body = ui.PageBody();
+    const ImGuiID id = ImHashStr(OnlineTabLabel(tab), 0, ImHashData(&index, sizeof index, body->ID));
+    for (float y = body->InnerRect.Min.y + 8.0f; y < body->InnerRect.Min.y + 80.0f; y += 8.0f) {
+        for (float x = body->WorkRect.Min.x + 4.0f; x < body->WorkRect.Max.x; x += 8.0f) {
+            ImGui::GetIO().AddMousePosEvent(x, y);
+            ui.Frames();
+            if (GImGui->HoveredId == id) return ImVec2(x, y);
+        }
+    }
+    return std::nullopt;
+}
+
+// The one button of the page's yellow notice.
+std::optional<ImVec2> NoticeButton(HeadlessLauncher& ui) {
+    const ImGuiWindow* card = ui.Window("##card");
+    if (!card) return std::nullopt;
+    const std::vector<HoverSpan> items =
+        ItemsDown(ui, card->Pos.x + 24.0f, card->Pos.y + 2.0f, card->Pos.y + card->Size.y - 2.0f);
+    if (items.size() != 1) return std::nullopt;
+    return items.front().rect.GetCenter();
+}
+
+// The real Online page, never ticked so that it reaches no service: the yellow notice on Friends and the Lobby while
+// Online play is off, its button back to Settings at the top, and Off left of On on every switch.
+void TestOnlinePageFrames() {
+    const fs::path temp = fs::canonical(fs::temp_directory_path());
+    const std::string prefix = "dcp_online_page_" + std::to_string(getpid()) + "_";
+    const fs::path user = temp / (prefix + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const bool created = fs::create_directory(user);
+    CHECK(created);
+    if (!created) return;
+
+    for (const LogicalWindow window : {kPhonePortrait, kPhoneLandscape, LogicalWindow{1280, 720}}) {
+        const bool mobile = window.width != 1280.0f;
+        OnlinePage online(user);
+        trg::SettingsStore* settings = nullptr;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(window, mobile, [&](trg::Ui& page) {
+            settings = &page.settings();
+            online.Draw(page);
+        });
+        WatchImGuiErrors();
+        ui->Frames(4);
+
+        for (const OnlineTab tab : {OnlineTab::kFriends, OnlineTab::kLobby}) {
+            const std::optional<ImVec2> tab_button = FindOnlineTab(*ui, tab);
+            CHECK(tab_button.has_value());
+            if (!tab_button) continue;
+            ui->Click(*tab_button);
+            ui->Frames(2);
+            CHECK(ChildWindowsOfPage(*ui) == 1);
+            const std::optional<ImVec2> go = NoticeButton(*ui);
+            CHECK(go.has_value());
+            if (!go) continue;
+            ui->Click(*go);
+            ui->Frames(2);
+            CHECK(ChildWindowsOfPage(*ui) == 0 && ui->PageBody()->Scroll.y == 0.0f);
+            CHECK(FindSwitch(*ui, kOnlineEnabledKey).has_value());
+        }
+        for (const char* key : {kOnlineEnabledKey, kLeaderboardParticipationKey, kLobbyVisibleKey, kPingDisplayKey,
+                                kEarlyStoryOnlineKey}) {
+            CHECK(settings->Get(key, "unset") == "unset");
+        }
+
+        settings->Set(kOnlineEnabledKey, "1");
+        online.ShowTab(OnlineTab::kLobby);
+        ui->Frames(4);
+        for (const bool value : {true, false}) {
+            const std::optional<SwitchSpot> spot = FindSwitch(*ui, kLobbyVisibleKey);
+            CHECK(spot.has_value());
+            if (!spot) break;
+            ui->Click(value ? spot->on : spot->off);
+            CHECK(settings->GetBool(kLobbyVisibleKey, !value) == value);
+        }
+
+        online.ShowTab(OnlineTab::kSettings);
+        ui->Frames(4);
+        ImGui::SetScrollY(ui->PageBody(), ui->PageBody()->ScrollMax.y);
+        ui->Frames(2);
+        CHECK(window.height > 500.0f || ui->PageBody()->Scroll.y > 0.0f);
+        online.ShowTab(OnlineTab::kSettings);
+        ui->Frames(3);
+        CHECK(ui->PageBody()->Scroll.y == 0.0f && ui->PageBody()->ScrollMax.x == 0.0f);
+
+        ui->Resize(LogicalWindow{window.width, 2400.0f});
+        ui->Frames(4);
+        settings->Set(kLeaderboardParticipationKey, "0");
+        // Online play last: turning it off takes the other rows away.
+        for (const char* key : {kPingDisplayKey, kEarlyStoryOnlineKey, kLeaderboardParticipationKey, kOnlineEnabledKey}) {
+            for (const bool value : {true, false}) {
+                const std::optional<SwitchSpot> spot = FindSwitch(*ui, key);
+                CHECK(spot.has_value());
+                if (!spot) break;
+                ui->Click(value ? spot->on : spot->off);
+                CHECK(settings->GetBool(key, !value) == value);
+            }
+        }
+        CHECK(g_imgui_errors == 0 && !ui->QuitAsked());
+    }
+
+    {
+        int opened = 0;
+        LeaderboardHooks hooks;
+        hooks.client = [] { return static_cast<OnlineClient*>(nullptr); };
+        hooks.local_loader = [] { return std::function<LocalSnapshot()>([] { return LocalSnapshot{}; }); };
+        hooks.icon_texture = [](const FileIconAsset&, int) { return ImTextureID{}; };
+        hooks.open_online_page = [&opened] { ++opened; };
+        LeaderboardPage leaderboards_page(user, hooks);
+        trg::SettingsStore* settings = nullptr;
+        const std::unique_ptr<HeadlessLauncher> ui = PageLauncher(kPhonePortrait, true, [&](trg::Ui& page) {
+            settings = &page.settings();
+            leaderboards_page.Draw(page);
+        });
+        WatchImGuiErrors();
+        ui->Frames(5);
+        const std::optional<ImVec2> go = NoticeButton(*ui);
+        CHECK(go.has_value());
+        if (go) ui->Click(*go);
+        CHECK(opened == 1 && settings->Get(kOnlineEnabledKey, "unset") == "unset" && g_imgui_errors == 0);
+    }
+
+    localization::SetActiveLanguage(kPortugueseBrazilKey);
+    for (const char* text :
+         {"Online Play is required to use Friends", "Online Play is required to use the Lobby", "Go to Online"}) {
+        CHECK(std::string_view(Tr(text)) != text);
+    }
+    localization::SetActiveLanguage("english");
+
+    // Off is left of On wherever the launcher draws a switch.
+    const fs::path source = fs::path(DCP_SOURCE_DIR) / "launcher";
+    for (const fs::directory_entry& entry : fs::directory_iterator(source)) {
+        if (entry.path().extension() != ".cpp") continue;
+        const std::string code = ReadAll(entry.path());
+        for (const char* reversed : {"{\"On\", \"Off\"}", "\"On\", \"Off\")"}) {
+            CHECK(code.find(reversed) == std::string::npos);
+        }
+    }
+    const std::string launcher = ReadAll(source / "launcher.cpp");
+    CHECK(launcher.find("[this] { OpenOnline(OnlineTab::kSettings); },") != std::string::npos);
+    CHECK(launcher.find("[this] { OpenOnline(OnlineTab::kLobby); },") != std::string::npos);
+    CHECK(launcher.find("online_page_->ShowTab(tab);\n        GoTo(PageId::kOnline);") != std::string::npos);
+
+    const fs::path real = fs::canonical(user);
+    const bool isolated = real == user && real.parent_path() == temp && real.filename().string().starts_with(prefix);
+    CHECK(isolated);
+    if (isolated) fs::remove_all(real);
+}
 
 // The Leaderboards page in real frames with no window: every tab at every display scale and launcher size, Online play
 // off and on without a link. It never widens the page, asks for nothing without a link, and never confirms by itself.
@@ -6520,6 +8065,8 @@ void TestSidebarScrollFrames() {
         pad.Frames(3);
         pad.Key(ImGuiKey_GamepadDpadDown);
         pad.Key(ImGuiKey_GamepadDpadUp);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadDpadLeft);
         CHECK(pad.SidebarBoxFocused());
         pad.Key(ImGuiKey_GamepadFaceDown);
         for (int page = 1; page < pages; ++page) {
@@ -6547,6 +8094,232 @@ void TestSidebarScrollFrames() {
         opened.Frames(3);
         CHECK(opened.RowVisible(about) && opened.Scroll() <= opened.ScrollMax() + kHalfPixel);
     }
+}
+
+// DCP-KDSBGG: the page body is one D-pad step from the sidebar, and B leads back.
+void TestControllerContentNavigation() {
+    for (const float scale : kDisplayScales) {
+        ImGuiID setting = 0;
+        HeadlessLauncher pad(LogicalWindow{1152, 720}, scale, 0, [&setting](trg::LauncherConfig& config) {
+            for (trg::Page& page : config.pages) {
+                page.draw = [&setting](trg::Ui&) {
+                    ImGui::Button("Setting");
+                    setting = ImGui::GetItemID();
+                };
+            }
+        });
+        pad.Frames(3);
+        pad.Key(ImGuiKey_GamepadDpadDown);
+        pad.Key(ImGuiKey_GamepadDpadUp);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadDpadLeft);
+        CHECK(pad.SidebarBoxFocused());
+        pad.Key(ImGuiKey_GamepadDpadRight);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadFaceDown);
+        CHECK(GImGui->NavWindow == pad.PageBody() && setting != 0 && GImGui->NavId == setting);
+        pad.Key(ImGuiKey_GamepadFaceRight);
+        CHECK(GImGui->NavId == pad.PageBody()->ChildId);
+        pad.Key(ImGuiKey_GamepadDpadLeft);
+        CHECK(pad.SidebarBoxFocused() && !pad.QuitAsked());
+    }
+}
+
+class VirtualPad {
+public:
+    explicit VirtualPad(Uint16 product) {
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.vendor_id = 0xfeed;
+        desc.product_id = product;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        desc.name = "DCP test gamepad";
+        id_ = SDL_AttachVirtualJoystick(&desc);
+        joystick_ = id_ ? SDL_OpenJoystick(id_) : nullptr;
+    }
+    ~VirtualPad() { Unplug(); }
+    VirtualPad(const VirtualPad&) = delete;
+    VirtualPad& operator=(const VirtualPad&) = delete;
+
+    bool ok() const { return joystick_ != nullptr; }
+    void Button(SDL_GamepadButton button, bool down) { SDL_SetJoystickVirtualButton(joystick_, button, down); }
+    void Axis(SDL_GamepadAxis axis, Sint16 value) { SDL_SetJoystickVirtualAxis(joystick_, axis, value); }
+    void Unplug() {
+        if (joystick_) SDL_CloseJoystick(joystick_);
+        if (id_) SDL_DetachVirtualJoystick(id_);
+        joystick_ = nullptr;
+        id_ = 0;
+    }
+
+private:
+    SDL_JoystickID id_ = 0;
+    SDL_Joystick* joystick_ = nullptr;
+};
+
+// The launcher's event loop around the real Dear ImGui SDL3 backend, on a window of SDL's dummy driver.
+class LauncherInputRig {
+public:
+    LauncherInputRig() : window_(SDL_CreateWindow("dcp-input-test", 1280, 720, SDL_WINDOW_HIDDEN)) {
+        context_ = ImGui::CreateContext();
+        ImGui::SetCurrentContext(context_);
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+        io.Fonts->AddFontDefault();
+        backend_ = window_ && ImGui_ImplSDL3_InitForOther(window_);
+    }
+    ~LauncherInputRig() {
+        if (backend_) ImGui_ImplSDL3_Shutdown();
+        ImGui::DestroyContext(context_);
+        if (window_) SDL_DestroyWindow(window_);
+    }
+    LauncherInputRig(const LauncherInputRig&) = delete;
+    LauncherInputRig& operator=(const LauncherInputRig&) = delete;
+
+    bool ok() const { return backend_; }
+
+    void Frames(int count = 3) {
+        for (int i = 0; i < count; ++i) {
+            SDL_UpdateJoysticks();
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) {
+                ImGui_ImplSDL3_ProcessEvent(&event);
+                if (std::string line = log_.Note(event); !line.empty()) lines_.push_back(std::move(line));
+            }
+            ImGui_ImplSDL3_NewFrame();
+            ImGui::NewFrame();
+            ImGui::Render();
+        }
+    }
+
+    void Focus(SDL_EventType type) {
+        SDL_Event event{};
+        event.type = type;
+        event.window.windowID = SDL_GetWindowID(window_);
+        SDL_PushEvent(&event);
+        Frames();
+    }
+
+    // Press and release: whether Dear ImGui saw the key held, and saw it released.
+    bool Presses(VirtualPad& pad, SDL_GamepadButton button, ImGuiKey key) {
+        pad.Button(button, true);
+        Frames();
+        const bool held = ImGui::IsKeyDown(key);
+        pad.Button(button, false);
+        Frames();
+        return held && !ImGui::IsKeyDown(key);
+    }
+
+    size_t Lines() const { return lines_.size(); }
+    size_t Lines(std::string_view text) const {
+        size_t found = 0;
+        for (const std::string& line : lines_) found += line.find(text) != std::string::npos;
+        return found;
+    }
+
+private:
+    SDL_Window* window_ = nullptr;
+    ImGuiContext* context_ = nullptr;
+    bool backend_ = false;
+    InputLog log_;
+    std::vector<std::string> lines_;
+};
+
+// DCP-KDSBGG: with several controllers listed (Steam Input pads, a Deck plus an external one), any of them drives.
+void CheckEveryGamepadDrives() {
+    VirtualPad first(1);
+    LauncherInputRig rig;
+    CHECK(rig.ok() && first.ok());
+    if (!rig.ok() || !first.ok()) return;
+    VirtualPad second(2);
+    CHECK(second.ok());
+    if (!second.ok()) return;
+    rig.Frames();
+
+    // The backend's own default, which the launcher shipped with, ignores every pad but the first.
+    CHECK(rig.Presses(first, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+    CHECK(!rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+
+    ReadEveryGamepad();
+    rig.Frames();
+    CHECK((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad) != 0);
+    for (VirtualPad* pad : {&first, &second}) {
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_EAST, ImGuiKey_GamepadFaceRight));
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, ImGuiKey_GamepadDpadDown));
+        CHECK(rig.Presses(*pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, ImGuiKey_GamepadDpadRight));
+        pad->Axis(SDL_GAMEPAD_AXIS_LEFTY, 32767);
+        rig.Frames();
+        CHECK(ImGui::IsKeyDown(ImGuiKey_GamepadLStickDown));
+        pad->Axis(SDL_GAMEPAD_AXIS_LEFTY, 0);
+        rig.Frames();
+        CHECK(!ImGui::IsKeyDown(ImGuiKey_GamepadLStickDown));
+    }
+    const size_t logged = rig.Lines();
+    for (int i = 0; i < 5; ++i) CHECK(rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+    CHECK(rig.Lines() == logged);
+
+    rig.Focus(SDL_EVENT_WINDOW_FOCUS_LOST);
+    rig.Focus(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    CHECK(rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+
+    first.Unplug();
+    rig.Frames();
+    CHECK(rig.Presses(second, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+    second.Unplug();
+    rig.Frames();
+    CHECK((ImGui::GetIO().BackendFlags & ImGuiBackendFlags_HasGamepad) == 0);
+    VirtualPad again(3);
+    CHECK(again.ok());
+    if (!again.ok()) return;
+    rig.Frames();
+    CHECK(rig.Presses(again, SDL_GAMEPAD_BUTTON_SOUTH, ImGuiKey_GamepadFaceDown));
+
+    CHECK(rig.Lines("Launcher: input: gamepad added id=") == 3 && rig.Lines("vidpid=feed:0002") == 1);
+    CHECK(rig.Lines("gamepad removed id=") == 2 && rig.Lines("window focus lost") == 1);
+    CHECK(rig.Lines("gamepad input from id=") >= 3);
+}
+
+void TestControllerInput() {
+    const std::pair<const char*, const char*> hints[] = {
+        {SDL_HINT_VIDEO_DRIVER, "dummy"},
+        {SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"}, // the dummy window never takes keyboard focus
+        {SDL_HINT_JOYSTICK_HIDAPI, "0"},
+        // Only the virtual pads below: a controller plugged into this computer is left alone.
+        {SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0xfeed/0x0001,0xfeed/0x0002,0xfeed/0x0003"},
+    };
+    for (const auto& [name, value] : hints) SDL_SetHintWithPriority(name, value, SDL_HINT_OVERRIDE);
+    const bool started = SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+    const char* video = started ? SDL_GetCurrentVideoDriver() : nullptr;
+    CHECK(video && std::string_view(video) == "dummy");
+    if (video && std::string_view(video) == "dummy") CheckEveryGamepadDrives();
+    if (started) SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+    for (const auto& [name, value] : hints) SDL_ResetHint(name);
+}
+
+void TestControllerInputLogAndWiring() {
+    InputLog log;
+    int lines = 0;
+    for (int i = 0; i < 200; ++i) {
+        SDL_Event event{};
+        event.type = i % 2 ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST;
+        lines += !log.Note(event).empty();
+    }
+    CHECK(lines == InputLog::kMaxLines);
+
+    const std::string host = ReadAll(fs::path(DCP_SOURCE_DIR) / "launcher" / "host.cpp");
+    const size_t backend = host.find("ImGui_ImplSDL3_InitForSDLRenderer(");
+    const size_t every = host.find("ReadEveryGamepad();", backend);
+    CHECK(backend != std::string::npos && every != std::string::npos &&
+          every < host.find("ImGui_ImplSDLRenderer3_Init(", backend));
+    CHECK(Between(host, "bool LauncherHost::PumpEvents()", "bool LauncherHost::Minimized()").find("input_log_.Note(event)") !=
+          std::string::npos);
+    const std::string patch =
+        ReadAll(fs::path(DCP_SOURCE_DIR) / "gpu" / "patches" / "trg-launcher" / "0023-controller-content-navigation.patch");
+    CHECK(patch.find("ImGuiChildFlags_NavFlattened") != std::string::npos && patch.find('\r') == std::string::npos);
 }
 
 void TestSidebarLabels() {
@@ -7669,7 +9442,7 @@ void TestHomePageWiring() {
         for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
         CHECK(name.find("flag") == std::string::npos && name.find("countr") == std::string::npos);
     }
-    CHECK(launcher.find("[this] { GoTo(PageId::kOnline); }") != std::string::npos);
+    CHECK(launcher.find("[this] { OpenOnline(OnlineTab::kLobby); }") != std::string::npos);
     CHECK(launcher.find("ArtSourcesOf(paths_.app0, build_ ? build_->regional_archive : nullptr)") != std::string::npos);
     CHECK(page.find("hooks_.open_online_page()") != std::string::npos && page.find("hooks_.open_play_page()") != std::string::npos &&
           page.find("hooks_.play()") != std::string::npos);
@@ -8039,6 +9812,78 @@ void TestHomeLifetime() {
           portuguese("Players since launch") == "Jogadores desde o lançamento" && portuguese("Downloads") == "Downloads");
 }
 
+// The project icons are the projects' official artwork: embedded unchanged, drawn in their own colours, in one size.
+void TestProjectIcons() {
+    const fs::path source(DCP_SOURCE_DIR);
+    const std::string opencrown = ReadAll(source / "assets" / "launcher" / "icons" / "opencrown.svg");
+    CHECK(opencrown.size() == 903);
+    for (const char* fragment : {"viewBox=\"0 0 256 256\"", "fill=\"#1d1a24\"", "fill=\"#e2b34a\"", "fill=\"#c9962f\"",
+                                 "stroke=\"#8a6420\"", "fill=\"#b4304a\"", "fill=\"#3a7bd5\""}) {
+        CHECK(opencrown.find(fragment) != std::string::npos);
+    }
+    const std::string dragon = ReadAll(source / "packaging" / "icons" / "app-icon.svg");
+    CHECK(dragon.find("fill:#F2E3AA") != std::string::npos && dragon.find("fill:#E0BB32") != std::string::npos);
+
+    const auto count_near = [](const std::vector<uint8_t>& image, int r, int g, int b) {
+        size_t count = 0;
+        for (size_t i = 0; i + 3 < image.size(); i += 4) {
+            count += image[i + 3] > 250 && std::abs(image[i] - r) <= 6 && std::abs(image[i + 1] - g) <= 6 && std::abs(image[i + 2] - b) <= 6;
+        }
+        return count;
+    };
+    const FileIconAsset opencrown_icon{"opencrown.svg", 0.9f, nullptr, true}, dragon_icon{"app-icon.svg", 0.9f, nullptr, true};
+    const std::vector<uint8_t> crown_art = RenderFileIcon(opencrown_icon, 96), pad_art = RenderFileIcon(dragon_icon, 96);
+    CHECK(count_near(crown_art, 0x1d, 0x1a, 0x24) > 1000 && count_near(crown_art, 0xe2, 0xb3, 0x4a) > 200 &&
+          count_near(crown_art, 0xc9, 0x96, 0x2f) > 50 && count_near(crown_art, 0xb4, 0x30, 0x4a) > 15 &&
+          count_near(crown_art, 0x3a, 0x7b, 0xd5) > 8);
+    CHECK(count_near(pad_art, 0xF2, 0xE3, 0xAA) + count_near(pad_art, 0xE0, 0xBB, 0x32) > 300 &&
+          count_near(RenderFileIcon({"app-icon.svg", 0.9f}, 96), 0xE0, 0xBB, 0x32) == 0);
+    const std::vector<uint8_t> mask = RenderFileIcon({"opencrown.svg", 0.9f}, 96);
+    CHECK(!mask.empty() && count_near(mask, 0xe2, 0xb3, 0x4a) == 0 && count_near(mask, 255, 255, 255) > 1000);
+
+    // Both fill the same box: the longer side of each artwork takes the same share of it, centred and clear of the edge.
+    for (const int pixels : {20, 30, 45, 96}) {
+        int longest[2] = {0, 0};
+        int index = 0;
+        for (const FileIconAsset* icon : {&opencrown_icon, &dragon_icon}) {
+            const std::vector<uint8_t> image = RenderFileIcon(*icon, pixels);
+            CHECK(image.size() == size_t(pixels) * size_t(pixels) * 4);
+            int min_x = pixels, min_y = pixels, max_x = -1, max_y = -1;
+            for (size_t i = 0; i + 3 < image.size(); i += 4) {
+                if (image[i + 3] <= 128) continue;
+                const int x = int((i / 4) % size_t(pixels)), y = int((i / 4) / size_t(pixels));
+                min_x = std::min(min_x, x), max_x = std::max(max_x, x), min_y = std::min(min_y, y), max_y = std::max(max_y, y);
+            }
+            const int width = max_x - min_x + 1, height = max_y - min_y + 1;
+            longest[index++] = std::max(width, height);
+            CHECK(min_x > 0 && min_y > 0 && max_x + 1 < pixels && max_y + 1 < pixels);
+            CHECK(std::abs((min_x + max_x + 1) - pixels) <= 2 && std::abs((min_y + max_y + 1) - pixels) <= 2);
+        }
+        CHECK(std::abs(longest[0] - longest[1]) <= 1 && longest[0] >= int(pixels * 0.85f) && longest[0] <= int(pixels * 0.95f) + 1);
+    }
+
+    for (const ClientProjectInfo& info : kClientProjects) {
+        CHECK(!RenderFileIcon({info.icon, 0.9f, nullptr, info.artwork}, 24).empty());
+    }
+    const std::string crown = std::string("client") + "-crown";
+    for (const char* place : {"launcher", "android/native", "assets", "docs", "server/lobby/src", "tests"}) {
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator(source / place)) {
+            const std::string extension = entry.path().extension().string();
+            if (!entry.is_regular_file() || (extension != ".cpp" && extension != ".h" && extension != ".md" && extension != ".js" &&
+                                             extension != ".ps1" && extension != ".cmake" && extension != ".txt" && extension != ".svg")) {
+                continue;
+            }
+            if (fs::file_size(entry.path()) > (2u << 20)) continue;
+            CHECK(entry.path().filename().string().find(crown) == std::string::npos);
+            CHECK(ReadAll(entry.path()).find(crown) == std::string::npos);
+        }
+    }
+    const std::string sources = ReadAll(source / "assets" / "launcher" / "icons" / "SOURCES.md");
+    CHECK(sources.find("79adadbeb4c9d4a5269ac34e70895c678b25bed3") != std::string::npos &&
+          sources.find("https://github.com/Nezara/OpenCrown-PC/blob/main/linux-port/packaging/opencrown.svg") != std::string::npos &&
+          sources.find("December 15, 2026") != std::string::npos && sources.find("Nezara") != std::string::npos);
+}
+
 // ---- Launcher page icons ----
 
 void TestPageIcons() {
@@ -8100,15 +9945,23 @@ void TestPageIcons() {
         }
     }
 
-    size_t svg_files = 0;
+    std::set<std::string> on_disk;
     for (const fs::directory_entry& entry : fs::directory_iterator(icons)) {
         const std::string name = entry.path().filename().string();
         CHECK(name.find("svgrepo-com") == std::string::npos);
-        svg_files += entry.path().extension() == ".svg";
+        if (entry.path().extension() == ".svg") on_disk.insert(name);
     }
     CHECK(!fs::exists(icons / "bug-file-svgrepo-com.svg"));
-    // The six button icons, then the Leaderboards' three medals, the generic medal and the ineligible mark.
-    CHECK(svg_files == PageIconAssets().size() + 6 + 5);
+    std::set<std::string> accounted = expected;
+    for (const FileIconAsset* button : {&kAppearanceIcon, &kInventoryIcon, &kBackIcon, &kDownloadIcon, &kWifiIcon, &kAvatarIcon,
+                                        &kMedalRibbon, &kIneligibleIcon}) {
+        accounted.insert(button->file);
+    }
+    for (const FileIconAsset& medal : kMedalCoin) accounted.insert(medal.file);
+    for (const ClientProjectInfo& info : kClientProjects) {
+        if (fs::exists(icons / info.icon)) accounted.insert(info.icon);
+    }
+    CHECK(on_disk == accounted);
     for (const char* loose : {"edit-4-svgrepo-com.svg", "save-svgrepo-com.svg", "skin-svgrepo-com.svg", "chest-svgrepo-com.svg",
                                 "chest-games-gaming-svgrepo-com.svg", "back-light-svgrepo-com.svg", "error-svgrepo-com.svg",
                                 "1st-place-svgrepo-com.svg", "2nd-place-svgrepo-com.svg", "3rd-place-svgrepo-com.svg",
@@ -8160,7 +10013,7 @@ void TestPageIcons() {
     CHECK(loader.find("DCP_SOURCE_DIR") == std::string::npos && loader.find("ifstream") == std::string::npos);
     CHECK(loader.find("fopen") == std::string::npos && loader.find("SDL_GetBasePath") == std::string::npos);
     CHECK(loader.find("assets/launcher") == std::string::npos && loader.find("assets\\launcher") == std::string::npos);
-    for (const char* file : {"launcher.cpp", "online_page.cpp", "trophy_page.cpp", "host.cpp"}) {
+    for (const char* file : {"launcher.cpp", "online_page.cpp", "online_lists.cpp", "trophy_page.cpp", "host.cpp"}) {
         const std::string text = ReadAll(source / "launcher" / file);
         CHECK(text.find("DCP_SOURCE_DIR") == std::string::npos && text.find("icons/") == std::string::npos);
         CHECK(text.find(".svg\"") == std::string::npos && text.find("nsvgParseFromFile") == std::string::npos);
@@ -13835,6 +15688,16 @@ int main(int argc, char** argv) {
         return g_failures ? 1 : 0;
     }
 
+    // dcp-launcher-tests controller-input: only the DCP-KDSBGG controller navigation group.
+    if (argc == 2 && std::string_view(argv[1]) == "controller-input") {
+        InGroup("controller-input", TestControllerContentNavigation);
+        InGroup("controller-input", TestControllerInput);
+        InGroup("controller-input", TestControllerInputLogAndWiring);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-controller-input|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+
     // dcp-launcher-tests renderer: only the DCP-RFWKVY launcher renderer and frame presentation group.
     if (argc == 2 && std::string(argv[1]) == "home") {
         InGroup("home", TestHomeDownloads);
@@ -13991,6 +15854,23 @@ int main(int argc, char** argv) {
         TestOnlinePage();
         std::printf("%d checks, %d failed\n", g_checks, g_failures);
         std::printf("GROUP|launcher-online-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "lobby") {
+        InGroup("online-page", TestOnlinePage);
+        InGroup("mobile-ui", TestLobbyAndFriendRows);
+        InGroup("mobile-ui", TestLobbyProjectFilter);
+        InGroup("mobile-ui", TestLobbyHeading);
+        InGroup("icons", TestProjectIcons);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-lobby|%s\n", g_failures == 0 ? "PASS" : "FAIL");
+        return g_failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "driver-page") {
+        InGroup("mobile-ui", TestAndroidDriverPage);
+        InGroup("mobile-ui", TestDriverOrderAndMemoryMode);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        std::printf("GROUP|launcher-driver-page|%s\n", g_failures == 0 ? "PASS" : "FAIL");
         return g_failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "archive-patch") {
@@ -14172,6 +16052,7 @@ int main(int argc, char** argv) {
     InGroup("home", TestHomePortraits);
     InGroup("home", TestHomeLifetime);
     InGroup("icons", TestPageIcons);
+    InGroup("icons", TestProjectIcons);
     InGroup("licenses", TestIconLicenses);
     InGroup("scrollbar", TestStablePageWidth);
     InGroup("scrollbar", TestScrollbarSettling);
@@ -14186,7 +16067,27 @@ int main(int argc, char** argv) {
     InGroup("leaderboards", TestLeaderboardPageFrames);
     InGroup("keyboard-player", TestKeyboardPlayerRowFrames);
     InGroup("controller-assignment", TestControllerAssignmentFrames);
+    InGroup("controller-input", TestControllerContentNavigation);
+    InGroup("controller-input", TestControllerInput);
+    InGroup("controller-input", TestControllerInputLogAndWiring);
     InGroup("integrity-badge-layout", TestIntegrityBadgeFrames);
+    InGroup("mobile-ui", TestImGuiErrorCounter);
+    InGroup("mobile-ui", TestMobileNavigation);
+    InGroup("mobile-ui", TestDriverNames);
+    InGroup("mobile-ui", TestAndroidDriverPage);
+    InGroup("mobile-ui", TestDriverOrderAndMemoryMode);
+    InGroup("mobile-ui", TestAndroidStoragePage);
+    InGroup("mobile-ui", TestDriverCatalogLoading);
+    InGroup("mobile-ui", TestHeaderSponsorButton);
+    InGroup("mobile-ui", TestPlayLabelCentred);
+    InGroup("mobile-ui", TestTouchSponsorCard);
+    InGroup("mobile-ui", TestOnScreenControllerRow);
+    InGroup("mobile-ui", TestSettingsButtonRow);
+    InGroup("mobile-ui", TestNoSidewaysPageScroll);
+    InGroup("mobile-ui", TestLobbyAndFriendRows);
+    InGroup("mobile-ui", TestLobbyProjectFilter);
+    InGroup("mobile-ui", TestLobbyHeading);
+    InGroup("mobile-ui", TestOnlinePageFrames);
     InGroup("layout", TestChromeLayout);
     InGroup("layout", TestLauncherDpiLayout);
     InGroup("layout", TestFooterAndCards);

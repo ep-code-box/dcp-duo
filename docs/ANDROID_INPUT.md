@@ -31,6 +31,11 @@ game's menu action. There is no PS Home button. The touchpad's right-side click 
 click" button. L2 and R2 are full-travel buttons. START and MENU are wide buttons; layouts saved before them lose the
 obsolete SHARE, TOUCH and Options controls and keep every other place and size.
 
+The button pictures follow the launcher's Controller prompts setting (`controller_prompts` in `dcp.ini`, read again when the
+game screen resumes or its menu opens; there is no separate setting). PlayStation keeps the shapes; Xbox shows A (green,
+bottom), B (red), X (blue), Y (yellow), LB, RB, LT, RT, LS, RS, MENU (the Options button) and VIEW (the touchpad click).
+Only the pictures change: positions, sizes, opacity, hit areas and the buttons sent to the game stay the same.
+
 Fingers are followed by id, so a stick and several buttons work together. A finger keeps the control it landed on until
 it lifts. A finger that lands on no control belongs to the game's touch surface. A tap shorter than a frame is held
 until the game has read it, and is dropped when nothing reads the pad within half a second.
@@ -47,7 +52,8 @@ Exit Game buttons stay fixed while the settings between them scroll, so both sta
 
 | Setting | Values | Default |
 |---|---|---|
-| Touch controls | Auto (hidden while a gamepad is connected), On, Off | Auto |
+| On-screen Controller (also on the launcher's **Controls** page) | Off, On | On. It stays on with a physical controller connected; the Auto of 2.0.0 becomes On |
+| Show Settings Button (also on the launcher's **Controls** page) | Off, On | On. Off removes the menu button and its touch area; it does not depend on the on-screen controller, a physical controller, Direct Touch or the screen's orientation |
 | Opacity | 20% to 100% | 60%. An opacity that was never changed (100% or 80% saved by an earlier version) becomes 60%; a value you picked is kept, and Reset Layout returns to 60% |
 | Size (all controls) | 70% to 130% | 100% |
 | Cursor sensitivity (right stick) | 10% to 100%, steps of 5 | 30% (an untouched 50% from an earlier version becomes 30%) |
@@ -57,7 +63,10 @@ Exit Game buttons stay fixed while the settings between them scroll, so both sta
 | Edit controller layout | drag a control; - and + resize it (60% to 200%); RESET; DONE | |
 | Reset controller layout | default places and sizes | |
 
-With the controls hidden (Off, or Auto with a gamepad) the menu button remains and the screen is still the touchpad.
+With the controls Off the menu button remains and the screen is still the touchpad. With Show Settings Button Off the whole
+screen is the touchpad; the game menu opens with the Android Back gesture or button, Options opens with L3 + R3 on a
+controller (the virtual one included), and the launcher's **Controls** page turns the button on again. A change in the
+game menu applies at once; the launcher's page reads the file again each time it is opened.
 Controls keep to their screen edge on any aspect ratio and stay clear of display cutouts. Settings and layout are saved
 in app-private storage (`files/touch/controls.properties`).
 
@@ -75,8 +84,7 @@ own actions.
 The port's overlays (Options, its Online page, dialogs, the Comms Wheel) are drawn about 25% larger than on the desktop
 and the frame counter about 30% larger, kept inside the screen's cutout and rounded corners. While Options is open the
 game is dimmed and the menu stays below the top row of virtual buttons; online play keeps running. Button names follow
-the launcher's Controller prompts setting, and are PlayStation names while the on-screen controller is player 1's only
-controller; keyboard keys are not listed.
+the launcher's Controller prompts setting; keyboard keys are not listed.
 
 The launcher takes touch (a tap activates; a finger drag scrolls the page, lists, tables and dialogs, vertically and
 horizontally, and keeps scrolling briefly after a lift; a drag that starts on a slider, a scrollbar or a text field being
@@ -134,6 +142,11 @@ The desktop's Controller Assignment (`controller_assignments`, `src/dcp_pad_assi
 
 - While the game runs, the Android back gesture or button opens the game menu (and leaves the layout editor);
   stopping requires confirmation.
+- The system bars stay hidden during the game (`GameActivity.immersive`, the platform's insets controller, no permission):
+  a swipe from the screen edge shows them for a moment. They are hidden again when the window gets focus, on resume, when
+  the surface or orientation changes, when a gamepad is added or removed, after any game dialog, and when a bar is still
+  visible 4 seconds after its insets arrive; that case, and the navigation mode (gestures or buttons), are written to the
+  log (`game screen: ... system bars stayed visible`). The safe area and the display cutout mode are not touched.
 - When the game screen is stopped (the app is no longer visible) an offline game waits at its next flip: simulation,
   rendering and audio stop, and the repeat cadence restarts on return. The wait is skipped while a save is not settled
   and in an online session, which keeps running as before. Surface recreation and audio focus follow

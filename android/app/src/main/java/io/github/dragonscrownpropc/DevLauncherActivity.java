@@ -141,9 +141,39 @@ public final class DevLauncherActivity extends Activity {
         addAction(column, text.t("Device diagnostics"), v -> runNative(NativeOperation.OP_DEVICE, getFilesDir().getAbsolutePath()));
         addAction(column, text.t("Vulkan capability report"), v -> runNative(NativeOperation.OP_VULKAN, ""));
         addButton(column, text.t("Export diagnostic log"), v -> exportLog());
+        addLogCopySwitch(column);
         addButton(column, text.t("Back to the launcher"), v -> finish());
         details = monospace(column);
         monospace(column).setText(facts);
+    }
+
+    /** Off by default: other apps that open Downloads can read the copy. */
+    private void addLogCopySwitch(LinearLayout column) {
+        Button button = addButton(column, "", null);
+        showLogCopy(button);
+        button.setOnClickListener(v -> {
+            boolean on = !LogCopies.downloadEnabled(this);
+            button.setEnabled(false);
+            exporter.execute(() -> {
+                try {
+                    LogCopies.setDownload(getApplicationContext(), on);
+                } catch (IOException | RuntimeException e) {
+                    Log.w("DCP", "log copy switch", e);
+                }
+                main.post(() -> {
+                    showLogCopy(button);
+                    button.setEnabled(true);
+                });
+            });
+        });
+        TextView note = new TextView(this);
+        note.setText(text.t("While on, a filtered copy of the session logs is kept in Download/DragonsCrownProPC/Logs "
+                + "for collecting over USB; return to the launcher to fill it. Other apps that open Downloads can read it."));
+        column.addView(note);
+    }
+
+    private void showLogCopy(Button button) {
+        button.setText(text.t("Log copy for USB (Download)") + ": " + text.t(LogCopies.downloadEnabled(this) ? "On" : "Off"));
     }
 
     /** Packages without the video core: the development screen, the only one they have. */
@@ -170,8 +200,8 @@ public final class DevLauncherActivity extends Activity {
         addAction(column, "Run CPU self-test", v -> confirmCpu(NativeOperation.OP_SELF_TEST));
         addAction(column, "Run guest memory self-test", v -> confirmCpu(NativeOperation.OP_MEMORY_SELF_TEST));
         driverView = monospace(column);
-        addAction(column, "Vulkan driver: change (Auto / Turnip / system)", v -> chooseDriver());
-        addAction(column, "Import Turnip driver package (.zip)", v -> pickDriver());
+        addAction(column, "Vulkan driver: change (Auto / Turnip / PanVK / system)", v -> chooseDriver());
+        addAction(column, "Import Vulkan driver package (.zip)", v -> pickDriver());
         addAction(column, "Vulkan capability report", v -> runNative(NativeOperation.OP_VULKAN, ""));
         addAction(column, "Vulkan smoke test (opens a full-screen surface)", v -> startSmokeTest());
         addAction(column, "Import PKG", v -> pickPackage());
@@ -193,17 +223,30 @@ public final class DevLauncherActivity extends Activity {
         if (driverView != null) driverView.setText(VulkanDriverStore.summary(this));
     }
 
-    /** Auto uses the bundled Turnip where it applies; Turnip never falls back; the system driver is the vendor's. */
+    /** The launcher's choices; an explicit driver never falls back unless it failed at an earlier start. */
     private void chooseDriver() {
         if (busy()) return;
-        String[] keys = {VulkanDriverStore.AUTO, VulkanDriverStore.TURNIP, VulkanDriverStore.SYSTEM};
-        String[] labels = {"Auto: bundled Turnip on supported Adreno, otherwise the system driver",
-                "Turnip only: the imported package, else the bundled one (no fallback)", "System (vendor) Vulkan driver"};
+        List<DriverPackage.Installed> imported = VulkanDriverStore.installed(this);
+        String newest = imported.isEmpty() ? "" : imported.get(0).id();
+        List<String> keys = new ArrayList<>(java.util.Arrays.asList(DriverSelection.AUTO, DriverSelection.TURNIP,
+                DriverSelection.TURNIP_LEGACY, DriverSelection.SYSTEM, DriverSelection.CUSTOM));
+        List<String> ids = new ArrayList<>(java.util.Arrays.asList("", "", "", "", newest));
+        List<String> names = new ArrayList<>(java.util.Arrays.asList("Auto: bundled Turnip on supported Adreno, otherwise the system driver",
+                "Bundled Turnip (no fallback)", "Bundled Turnip Legacy (no fallback)", "System (vendor) Vulkan driver",
+                imported.isEmpty() ? "Imported driver (none imported)" : "Imported driver: " + imported.get(0).name));
+        for (DriverPackage.Pin pin : VulkanDriverStore.pins(this)) {
+            if (!pin.role.equals("extra")) continue;
+            keys.add(DriverSelection.EXTRA);
+            ids.add(pin.id);
+            names.add("Bundled " + pin.name + " " + pin.version + (pin.experimental ? " (experimental)" : "") + " (no fallback)");
+        }
+        String[] labels = names.toArray(new String[0]);
         new AlertDialog.Builder(this).setTitle("Vulkan driver").setItems(labels, (dialog, which) -> {
             try {
-                VulkanDriverStore.select(this, keys[which], VulkanDriverStore.selection(this)[1]);
+                VulkanDriverStore.select(this, keys.get(which), ids.get(which));
                 int retired = worker.retireIdle();
-                record("Vulkan driver selection: " + keys[which] + (retired > 0 ? " (worker process " + retired + " retired)" : ""));
+                record("Vulkan driver selection: " + keys.get(which) + " " + ids.get(which)
+                        + (retired > 0 ? " (worker process " + retired + " retired)" : ""));
             } catch (IOException e) {
                 details.setText("Vulkan driver: the selection was not saved: " + e.getMessage());
             }
@@ -220,21 +263,22 @@ public final class DevLauncherActivity extends Activity {
     }
 
     private void importDriver(Uri uri) {
-        details.setText("Import Turnip driver package: validating...");
+        details.setText("Import Vulkan driver package: validating...");
         exporter.execute(() -> {
             String text;
             try {
                 DriverPackage.Installed pkg = VulkanDriverStore.importPackage(this, uri);
-                text = "imported " + pkg.name + " " + pkg.version + " (" + pkg.library + ")\nSHA-256 " + pkg.sha256
-                        + "\nIt is used when the driver is set to Turnip; check it with the Vulkan capability report.";
+                text = "imported " + pkg.name + " " + pkg.version + " (" + pkg.family().key + ", " + pkg.library
+                        + ")\npackage SHA-256 " + pkg.packageSha() + "\nIt is used when the imported driver is chosen;"
+                        + " check it with the Vulkan capability report.";
             } catch (DriverPackage.Rejected e) {
                 text = "REJECTED (" + e.failure + "): " + e.getMessage() + "\nNothing was installed.";
             }
             final String result = text;
             main.post(() -> {
                 int retired = worker.retireIdle();
-                record("Import Turnip driver package: " + result + (retired > 0 ? " (worker process " + retired + " retired)" : ""));
-                details.setText("Import Turnip driver package: " + result);
+                record("Import Vulkan driver package: " + result + (retired > 0 ? " (worker process " + retired + " retired)" : ""));
+                details.setText("Import Vulkan driver package: " + result);
                 refreshDriver();
             });
         });
@@ -288,7 +332,8 @@ public final class DevLauncherActivity extends Activity {
         cancel.setEnabled(busy && !running.startsWith("Replacing"));
         cancel.setText(this.text.t(running.startsWith("Cancelling") ? "Stop the operation now" : "Cancel the running operation"));
         for (Button button : actions) button.setEnabled(!busy);
-        boolean installed = InstallSource.hasInstalledBuild(GameImporter.gameDir(getFilesDir()));
+        String storage = gameStorageRoot();
+        boolean installed = !storage.isEmpty() && InstallSource.hasInstalledBuild(new File(storage));
         for (Button button : gameActions) button.setEnabled(!busy && installed);
         if (installProgress != null) {
             installView.setText(installProgress.text(installOp, SystemClock.elapsedRealtime() - installStartedAt, text));
@@ -306,6 +351,15 @@ public final class DevLauncherActivity extends Activity {
 
     private String gamePath() {
         return GameImporter.gameDir(getFilesDir()).getAbsolutePath();
+    }
+
+    /** Where prepared/ and image/ are (Game Storage may be an SD card); "" while that storage is absent. */
+    private String gameStorageRoot() {
+        try {
+            return NativeBridge.nativeGameStorageRoot(gamePath());
+        } catch (UnsatisfiedLinkError e) {
+            return gamePath();
+        }
     }
 
     private String javaDeviceInfo() {

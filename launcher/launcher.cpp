@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -32,6 +33,13 @@
 #include "trg/platform.h"
 
 #include "android_gpu_record.h"
+#ifdef __ANDROID__
+#include "android_driver_page.h"
+#include "android_storage_page.h"
+#include "install_session.h"
+#include "mobile_nav.h"
+#include "on_screen_controller.h"
+#endif
 #include "character_art.h"
 #include "controller_assignment.h"
 #include "controller_prompts.h"
@@ -58,7 +66,9 @@
 #include "home_art.h"
 #include "home_page.h"
 #include "integrity_badge.h"
+#include "online_lists.h"
 #include "leaderboard_page.h"
+#include "mobile_dialog.h"
 #include "character_sync.h"
 #include "combat_records.h"
 #include "host.h"
@@ -296,7 +306,14 @@ constexpr char kShareBossBattleStatisticsHelp[] =
     "community server, also without Online Play. No save, inventory or name is sent, and these statistics are never "
     "shown in public rankings: the Leaderboards come from Online Play. Off discards results not sent yet. Applies at "
     "the next game start.";
-#if defined(__ANDROID__) && !defined(DCP_DUO)
+#ifdef __ANDROID__
+constexpr char kQuadRenderingHelp[] =
+    "How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles "
+    "are experimental routes for GPUs that draw some sprites or overlays wrong. Applies at the next game start.";
+constexpr char kPerformanceHintsHelp[] =
+    "Tells Android how much CPU time the game's simulation and rendering threads need each frame, so it can raise or "
+    "lower CPU clocks. It may reduce stutter or heat on some devices. Applies at the next game start.";
+constexpr char kPerformanceHintsUnavailableHelp[] = "Needs Android 13 or newer.";
 constexpr char kShareDeviceDiagnosticsHelp[] =
     "Sends one anonymous report after each game run: Android version, device and SoC model, GPU, graphics driver, "
     "RAM size group, display, render resolution, game and app version, frame rate and frame times, memory use, and "
@@ -323,6 +340,12 @@ trg::Theme LauncherTheme() {
     // Warnings stay red-orange so they are never mistaken for the gold accent.
     theme.warn = ImVec4(0.47f, 0.18f, 0.10f, 1.0f);
     theme.warn_dot = ImVec4(1.0f, 0.45f, 0.30f, 1.0f);
+#ifdef __ANDROID__
+    // Solid, darker surfaces and brighter secondary text for a small screen.
+    theme.panel = ImVec4(0.043f, 0.059f, 0.110f, 1.0f);
+    theme.popup = ImVec4(0.063f, 0.086f, 0.155f, 1.0f);
+    theme.dim = ImVec4(0.720f, 0.780f, 0.890f, 1.0f);
+#endif
     return theme;
 }
 
@@ -337,7 +360,8 @@ trg::HeaderPainter LauncherHeader(std::function<ImTextureID(int, int)> art, floa
         };
         fade(kHeaderFade);
         // The PNG carries its own left and bottom fades, so it goes over the faded gradient unchanged.
-        const HeaderArtRect rect = PlaceHeaderArt(c.min.y, c.max.x, c.max.y, art_aspect);
+        const float right = c.max.x - c.reserved_right;
+        const HeaderArtRect rect = PlaceHeaderArt(c.min.y, right, c.max.y, art_aspect);
         const float framebuffer = std::max(ImGui::GetIO().DisplayFramebufferScale.x, 1.0f);
         const ImTextureID texture = art(static_cast<int>((rect.max_x - rect.min_x) * framebuffer + 0.5f),
                                         static_cast<int>((rect.max_y - rect.min_y) * framebuffer + 0.5f));
@@ -348,6 +372,12 @@ trg::HeaderPainter LauncherHeader(std::function<ImTextureID(int, int)> art, floa
         for (const HeaderArtStrip& strip : SplitHeaderArt(rect)) {
             c.draw->AddImage(ImTextureRef(texture), ImVec2(strip.min_x, rect.min_y), ImVec2(strip.max_x, rect.max_y),
                              ImVec2(strip.min_u, 0.0f), ImVec2(strip.max_u, 1.0f));
+        }
+        if (c.reserved_right > 0.0f) {  // the art ends before the header's button
+            const ImU32 clear = trg::Col(c.theme.bg, 0.0f), solid = trg::Col(c.theme.bg);
+            c.draw->AddRectFilledMultiColor(ImVec2(right - 32.0f * c.scale, c.min.y), ImVec2(right, c.max.y), clear, solid,
+                                            solid, clear);
+            c.draw->AddRectFilled(ImVec2(right, c.min.y), c.max, solid);
         }
         c.draw->PopClipRect();
     };
@@ -601,7 +631,7 @@ public:
             [this] {
                 if (!ConfirmLeaderboards(settings_)) Log("leaderboards: could not save the confirmation");
             },
-            [this] { GoTo(PageId::kOnline); },
+            [this] { OpenOnline(OnlineTab::kSettings); },
             [this] { GoTo(PageId::kTrophies); },
             [this] { return LocalSnapshotLoader(); },
             [this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); },
@@ -616,6 +646,7 @@ public:
             },
         });
         SetIntegrityIconSource([this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); });
+        SetClientIconSource([this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); });
         editor_page_ = std::make_unique<EditorPage>(
             host_, UserDir(), [this] { return EditorGame{RootsOf(paths_), build_}; },
             [this] {
@@ -650,7 +681,7 @@ public:
                                   [](std::string_view note) { Log("startup: %.*s", int(note.size()), note.data()); }},
                 shots ? home::Fetch() : home::HttpFetch(std::string("DragonsCrownProPC-Launcher/") + DCP_PORT_VERSION),
                 HomeHooks{[this] { return files_ == GameFileState::kValid; }, [this] { launcher_->RequestPlay(); },
-                          [this] { GoTo(PageId::kPlay); }, [this] { GoTo(PageId::kOnline); },
+                          [this] { GoTo(PageId::kPlay); }, [this] { OpenOnline(OnlineTab::kLobby); },
                           [this] { return ArtSourcesOf(paths_.app0, build_ ? build_->regional_archive : nullptr); },
                           [this](const uint8_t* rgba, int width, int height) { return host_.CreateTexture(rgba, width, height); },
                           [this](ImTextureID texture) { host_.DestroyTexture(texture); },
@@ -665,13 +696,23 @@ public:
         }
         ApplySavedPatches();
 
-        if (!FinishInterruptedRemovals(RootsOf(paths_))) {
-            Log("an interrupted update removal could not be finished yet");
-        }
-        if (!FinishInterruptedInstalls(RootsOf(paths_))) {
-            Log("an interrupted game installation could not be put back yet");
+#ifdef __ANDROID__
+        storage_ = std::make_unique<AndroidStoragePage>(GameDir(), [](const std::string& line) { Log("%s", line.c_str()); });
+        storage_->SetVolumes(android::storage::ParseVolumes(AndroidVolumes(&volumes_serial_)));
+#endif
+        // Interrupted operations on a storage that is absent wait until it is back.
+        if (GameStorageUsable()) {
+            if (!FinishInterruptedRemovals(RootsOf(paths_))) {
+                Log("an interrupted update removal could not be finished yet");
+            }
+            if (!FinishInterruptedInstalls(RootsOf(paths_))) {
+                Log("an interrupted game installation could not be put back yet");
+            }
         }
         installed_builds_ = InstalledBuilds(RootsOf(paths_));
+#ifdef __ANDROID__
+        storage_->Refresh(!installed_builds_.empty());
+#endif
 
         outcome = Outcome::kRunning;
         host_.BeginFrame();
@@ -736,6 +777,8 @@ private:
         TrackPlacement();
 #if defined(__ANDROID__) && !defined(DCP_DUO)
         PollAndroidPick();
+        PollDriverAnswer();
+        PollStorage();
 #endif
         PollInstall();
         PollPrompts();
@@ -868,8 +911,12 @@ private:
         if (play_.starting()) {
             return;
         }
-        if (removing_build_ || install_.running() || CopyingPickedFolder()) {
+        if (removing_build_ || install_.running() || CopyingPickedFolder() || GameStorageBusy()) {
             launcher_->SetStatus(Tr("Wait for the current game files operation to finish."), 6.0);
+            return;
+        }
+        if (!GameStorageUsable()) {
+            launcher_->SetStatus(Tr("Game storage unavailable"), 6.0);
             return;
         }
         Recheck();
@@ -947,15 +994,16 @@ private:
     // The game process records its Vulkan device when it starts; the launcher runs no Vulkan of its own, and the
     // system driver it could ask is not the one the game takes.
     void DetectGraphics() {
-        android_gpu_ = android_gpu::Parse(ReadText(UserDir() / "gpu_runtime.txt"));
+        driver_.record = android_gpu::Parse(ReadText(UserDir() / "gpu_runtime.txt"));
+        const AndroidGpuRecord& record = driver_.record;
         cards_ = GraphicsCards{};
-        if (android_gpu_.known) {
+        if (record.known) {
             cards_.state = GraphicsCards::State::kProbed;
             cards_.vulkan = DcpVulkanProbe::Status::Available;
-            cards_.names = {android_gpu_.device};
+            cards_.names = {record.device};
         }
         gpu_names_ = cards_.names;
-        Log("startup: android graphics record %s", android_gpu_.known ? android_gpu_.device.c_str() : "none yet");
+        Log("startup: android graphics record %s", record.known ? record.device.c_str() : "none yet");
     }
 
     // The system picker reaches the one file or folder chosen, without All files access. A folder is copied into the
@@ -972,20 +1020,310 @@ private:
         AndroidPick pick = TakeAndroidPick();
         android_copy_ = pick.state == AndroidPick::State::kCopying ? pick : AndroidPick{};
         switch (pick.state) {
-        case AndroidPick::State::kPackage: {
-            auto descriptor = std::make_shared<PickedDescriptor>(pick.fd);
-            StartInstall(Tr("Selected package"), android_pick_kind_, false, descriptor);
+        case AndroidPick::State::kPackage:
+            AnalyzePick(std::make_shared<PickedDescriptor>(pick.fd), {}, 0, 0);
             break;
-        }
-        case AndroidPick::State::kFolder: StartInstall(pick.path, android_pick_kind_); break;
+        case AndroidPick::State::kFolderScanned: AnalyzePick(nullptr, pick.sfo, pick.payload, pick.largest); break;
+        case AndroidPick::State::kFolder: StartInstall(pick.path, offered_kind_); break;
         case AndroidPick::State::kFailed:
             Log("Android picker: %s", pick.detail.c_str());
             launcher_->SetStatus(Tr(pick.detail.c_str()), 8.0);
+            RemoveFolderCopy();
+            EndInstallTarget(false);
             break;
-        case AndroidPick::State::kCancelled: Log("Android picker: nothing chosen or the copy was cancelled"); break;
+        case AndroidPick::State::kCancelled:
+            Log("Android picker: nothing chosen or the copy was cancelled");
+            RemoveFolderCopy();
+            EndInstallTarget(false);
+            break;
         case AndroidPick::State::kNone:
         case AndroidPick::State::kCopying: break;
         }
+    }
+
+    std::filesystem::path GameDir() const { return UserDir().parent_path(); }
+
+    GameRoots StorageRoots() const { return android::storage::RootsFor(storage_->location()); }
+
+    // The location, the installed versions and the paths follow the record again (a move, a new choice, a volume).
+    void StorageChanged() {
+        storage_->Refresh(false);
+        paths_ = ActiveBuildPaths(StorageRoots());
+        RefreshInstalledVersions();
+    }
+
+    void PollStorage() {
+        if (storage_->offering() && launcher_->page() != PageIndex(PageId::kPlay)) GoTo(PageId::kPlay);
+        PollVolumes();
+        if (const std::optional<std::string> id = storage_->TakeMoveRequest()) StartMove(*id);
+        if (storage_->TakeLocationChange()) {
+            Log("game storage: install again elsewhere while the storage is unavailable");
+            reinstall_elsewhere_ = true;
+            open_reinstall_menu_ = true;
+        }
+        if (const std::optional<std::string> id = storage_->TakeRetiredRemoval()) StartRetiredRemoval(*id);
+        if (storage_->TakeRetry()) {
+            Log("game storage: retry");
+            RefreshAndroidVolumes();
+            volumes_changed_ = true;
+        }
+        std::string error;
+        const trg::Task::State state = storage_task_.Finish(&error);
+        if (state == trg::Task::State::kIdle) return;
+        switch (std::exchange(storage_job_, StorageJob::kNone)) {
+        case StorageJob::kAnalyze: FinishAnalysis(); break;
+        case StorageJob::kMove: FinishMove(); break;
+        case StorageJob::kRefresh: StorageChanged(); break;
+        case StorageJob::kRemoveRetired:
+            Log("game storage: old copy removal %s%s", error.empty() ? "done" : "failed: ", error.c_str());
+            launcher_->SetStatus(Tr(error.empty() ? "Old copy removed." : "The old copy could not be removed."), 8.0);
+            StorageChanged();
+            break;
+        case StorageJob::kNone: break;
+        }
+    }
+
+    // A new listing (storage mounted or removed) is checked once nothing writes to the game files.
+    void PollVolumes() {
+        uint64_t serial = 0;
+        std::string text = AndroidVolumes(&serial);
+        if (serial != volumes_serial_) {
+            volumes_serial_ = serial;
+            volumes_changed_ = true;
+        }
+        if (!volumes_changed_ || storage_task_.running() || install_.running() || removing_build_ ||
+            CopyingPickedFolder() || !folder_root_.empty() || play_.starting() || storage_->offering() ||
+            install_target_pending_) {
+            return;
+        }
+        volumes_changed_ = false;
+        std::vector<android::storage::Volume> volumes = android::storage::ParseVolumes(text);
+        storage_->SetVolumes(volumes);
+        storage_job_ = StorageJob::kRefresh;
+        storage_task_.Start(Tr("Checking game storage..."), [game_dir = GameDir(), volumes = std::move(volumes)](trg::Task&) {
+            android::storage::Refresh(game_dir, volumes, [](const std::string& line) { Log("%s", line.c_str()); });
+            return std::string();
+        });
+    }
+
+    // A picked package or scanned folder is read for the Install Game confirmation; nothing is written yet.
+    void AnalyzePick(std::shared_ptr<PickedDescriptor> descriptor, std::string sfo, uint64_t payload, uint64_t largest) {
+        const bool folder = !descriptor;
+        if (storage_task_.running() || install_.running() || removing_build_ || storage_->offering()) {
+            if (folder) CopyAndroidFolder("");
+            launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
+            return;
+        }
+        install_failure_.clear();
+        install_failure_text_.clear();
+        offered_descriptor_ = descriptor;
+        offered_folder_ = folder;
+        offered_kind_ = android_pick_kind_;
+        analysis_ = std::make_shared<android::SourceAnalysis>();
+        storage_job_ = StorageJob::kAnalyze;
+        storage_task_.Start(Tr("Reading the selected game..."),
+                            [result = analysis_, descriptor, sfo = std::move(sfo), payload, largest,
+                             roots = StorageRoots()](trg::Task&) {
+                                if (descriptor) {
+                                    *result = android::AnalyzePackage(descriptor->fd, {}, roots);
+                                } else {
+                                    *result = android::AnalyzeSfo(sfo, roots);
+                                    result->payload = payload;
+                                    result->largest_file = largest;
+                                }
+                                return std::string();
+                            });
+        Log("game storage: reading the selected %s", folder ? "folder" : "package");
+    }
+
+    void FinishAnalysis() {
+        const std::shared_ptr<android::SourceAnalysis> analysis = std::move(analysis_);
+        if (!analysis || !analysis->ok) {
+            const std::string error = analysis ? analysis->error : std::string();
+            Log("game storage: the selected source cannot be installed: %s", error.c_str());
+            install_failure_ = "This game cannot be installed";
+            install_failure_text_ = TrValue(error);
+            launcher_->SetStatus(Tr("Install failed: ") + std::string(Tr(install_failure_.c_str())), 8.0);
+            DropOffer();
+            return;
+        }
+        const android::SourceInfo& info = analysis->info;
+        StorageOffer offer;
+        offer.title = info.title;
+        offer.region = info.build && info.build->region ? info.build->region : "";
+        offer.version = info.version.empty() ? info.app_ver : info.version;
+        offer.title_id = info.title_id;
+        offer.folder = offered_folder_;
+        offer.update = info.update;
+        offer.installed = analysis->installed;
+        offer.base_missing = info.update && !analysis->title_installed;
+        offer.need.payload = analysis->payload;
+        offer.need.largest_file = analysis->largest_file;
+        offer.need.base_bytes = info.update ? analysis->base_bytes : 0;
+        offer.need.kind = offered_folder_ ? android::storage::SourceKind::kFolder
+                          : info.update   ? android::storage::SourceKind::kUpdate
+                                          : android::storage::SourceKind::kPackage;
+        Log("game storage: %s, %zu files, %llu MiB, largest file %llu MiB%s", info.title_id.c_str(), analysis->files,
+            static_cast<unsigned long long>(analysis->payload >> 20),
+            static_cast<unsigned long long>(analysis->largest_file >> 20), analysis->installed ? ", installed" : "");
+        storage_->Offer(offer);
+        GoTo(PageId::kPlay);
+    }
+
+    void DropOffer() {
+        if (offered_folder_) CopyAndroidFolder("");
+        offered_descriptor_.reset();
+        offered_folder_ = false;
+        reinstall_elsewhere_ = false;
+    }
+
+    void ConfirmOffer(StorageDecision decision, const std::string& volume_id) {
+        if (decision == StorageDecision::kCancel) {
+            Log("game storage: installation cancelled before anything was written");
+            DropOffer();
+            return;
+        }
+        install_roots_.reset();
+        if (decision == StorageDecision::kInstall && !BeginInstallTarget(volume_id)) {
+            DropOffer();
+            return;
+        }
+        reinstall_elsewhere_ = false;
+        const GameRoots roots = install_roots_ ? *install_roots_ : StorageRoots();
+        if (offered_folder_) {
+            offered_folder_ = false;
+            folder_root_ = roots.prepared.parent_path();
+            CopyAndroidFolder(Utf8(folder_root_));
+            return;
+        }
+        StartInstall(Tr("Selected package"), offered_kind_, false, std::move(offered_descriptor_));
+    }
+
+    void StartRetiredRemoval(const std::string& storage_id) {
+        if (storage_task_.running() || install_.running() || removing_build_ || CopyingPickedFolder()) return;
+        storage_job_ = StorageJob::kRemoveRetired;
+        storage_task_.Start(Tr("Removing the old copy..."),
+                            [game_dir = GameDir(), volumes = storage_->volumes(), storage_id](trg::Task&) {
+                                std::string error;
+                                return android::storage::RemoveRetired(game_dir, volumes, storage_id, error)
+                                           ? std::string()
+                                           : (error.empty() ? std::string("failed") : error);
+                            });
+    }
+
+    // The confirmed location; a new one is only a target until the installation there is complete and validated.
+    bool BeginInstallTarget(const std::string& volume_id) {
+        if (storage_task_.running()) {
+            launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
+            return false;
+        }
+        const std::vector<android::storage::Volume> volumes = storage_->volumes();
+        const android::storage::Volume* volume = android::storage::FindVolume(volumes, volume_id);
+        std::string error = "the storage is not listed";
+        std::optional<android::storage::InstallTarget> target;
+        if (volume) target = android::storage::BeginInstall(GameDir(), volumes, *volume, error);
+        if (!target) {
+            Log("game storage: cannot install to %s: %s",
+                volume ? android::storage::LogName(volume->kind, volume->id).c_str() : "<game-storage>", error.c_str());
+            launcher_->SetStatus(Tr("The selected storage cannot be used."), 8.0);
+            return false;
+        }
+        install_target_pending_ = target->pending;
+        if (target->pending) install_roots_ = android::storage::RootsFor(target->location);
+        Log("game storage: installing to %s%s", android::storage::LogName(volume->kind, volume->id).c_str(),
+            target->pending ? " (activated once the installation is complete)" : "");
+        return true;
+    }
+
+    // Commits the target after a validated install, or drops it; the active location changes only on success.
+    void EndInstallTarget(bool installed) {
+        install_roots_.reset();
+        if (!std::exchange(install_target_pending_, false)) return;
+        const auto log = [](const std::string& line) { Log("%s", line.c_str()); };
+        std::string error;
+        if (installed && android::storage::CommitInstall(GameDir(), storage_->volumes(), error)) {
+            Log("game storage: new location activated");
+        } else {
+            if (installed) Log("game storage: the new location could not be activated: %s", error.c_str());
+            android::storage::AbortInstall(GameDir(), storage_->volumes(), log);
+        }
+        StorageChanged();
+    }
+
+    // The folder copied into the app for an installation; the installer has linked or copied what it needs.
+    void RemoveFolderCopy() {
+        if (folder_root_.empty()) return;
+        std::string error;
+        if (!android::storage::RemoveManagedChild(folder_root_, folder_root_ / android::storage::kSourceCopy,
+                                                  android::storage::kSourceCopy, error)) {
+            Log("game storage: the folder copy stays until the next start: %s", error.c_str());
+        }
+        folder_root_.clear();
+    }
+
+    void StartMove(const std::string& volume_id) {
+        if (storage_task_.running() || install_.running() || removing_build_ || CopyingPickedFolder()) return;
+        const std::vector<android::storage::Volume> volumes = storage_->volumes();
+        const android::storage::Volume* target = android::storage::FindVolume(volumes, volume_id);
+        if (!target) return;
+        move_result_ = std::make_shared<android::storage::MoveResult>();
+        move_meter_.stage = static_cast<int>(android::storage::MoveStage::kPreparing);
+        move_meter_.done = 0;
+        move_meter_.total = 0;
+        storage_job_ = StorageJob::kMove;
+        SetAndroidBusy(true);
+        storage_task_.Start(Tr("Preparing the move"), [result = move_result_, meter = &move_meter_, game_dir = GameDir(),
+                                                        volumes, to = *target](trg::Task& task) {
+            android::storage::MoveObserver observer;
+            observer.progress = [&task, meter](android::storage::MoveStage stage, uint64_t done, uint64_t total) {
+                meter->stage = static_cast<int>(stage);
+                meter->done = done;
+                meter->total = total;
+                return !task.cancelled();
+            };
+            observer.log = [](const std::string& line) { Log("%s", line.c_str()); };
+            *result = android::storage::MoveInstallation(game_dir, volumes, to, observer);
+            return result->ok() ? std::string() : result->detail;
+        });
+    }
+
+    void FinishMove() {
+        SetAndroidBusy(false);
+        const std::shared_ptr<android::storage::MoveResult> result = std::move(move_result_);
+        StorageChanged();
+        if (!result) return;
+        using android::storage::MoveStatus;
+        const char* text = "The move failed. The game stays where it was.";
+        switch (result->status) {
+        case MoveStatus::kMoved: text = "Game installation moved."; break;
+        case MoveStatus::kCleanupPending:
+            text = "Game installation moved. The old copy is removed when its storage is available.";
+            break;
+        case MoveStatus::kCancelled: text = "Move cancelled. The game stays where it was."; break;
+        case MoveStatus::kNoSpace: text = "Not enough free space on the destination. The game stays where it was."; break;
+        case MoveStatus::kFileTooLarge:
+            text = "The destination cannot hold a game file of 4 GB or more (FAT32). The game stays where it was.";
+            break;
+        case MoveStatus::kStorageUnavailable: text = "The storage became unavailable. The game stays where it was."; break;
+        case MoveStatus::kBusy: text = "Finish the current operation before moving the game."; break;
+        case MoveStatus::kFailed: break;
+        }
+        Log("game storage: move finished: %s%s%s", text, result->detail.empty() ? "" : " ", result->detail.c_str());
+        launcher_->SetStatus(Tr(text), 8.0);
+    }
+
+    // The Game files row while the storage task runs; false when it does not.
+    bool StorageProgress(trg::Ui& ui) {
+        if (!storage_task_.running()) return false;
+        if (storage_job_ == StorageJob::kMove) {
+            if (storage_->MoveProgress(ui, move_meter_, ImGui::GetTime())) {
+                Log("game storage: move cancel requested");
+                storage_task_.Cancel();
+            }
+            return true;
+        }
+        ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-FLT_MIN, 0), storage_task_.label().c_str());
+        return true;
     }
 
     bool AndroidCopyProgress() {
@@ -995,8 +1333,11 @@ private:
         const float fraction =
             android_copy_.total > 0 ? float(double(android_copy_.done) / double(android_copy_.total)) : 0.0f;
         const float cancel_width = ImGui::CalcTextSize(Tr("Cancel")).x + ImGui::GetStyle().FramePadding.x * 4.0f;
-        ImGui::ProgressBar(fraction, ImVec2(-(cancel_width + ImGui::GetStyle().ItemSpacing.x), 0),
-                           Tr("Copying the selected folder into the app..."));
+        // No total yet: the folder is still being listed for the Install Game confirmation.
+        ImGui::ProgressBar(android_copy_.total > 0 ? fraction : -static_cast<float>(ImGui::GetTime()),
+                           ImVec2(-(cancel_width + ImGui::GetStyle().ItemSpacing.x), 0),
+                           android_copy_.total > 0 ? Tr("Copying the selected folder into the app...")
+                                                   : Tr("Reading the selected folder..."));
         ImGui::SameLine();
         if (ImGui::Button(Tr("Cancel"), ImVec2(-FLT_MIN, 0))) {
             CancelAndroidPick();
@@ -1006,11 +1347,90 @@ private:
 
     // About: what the game ran on at its last start, recorded by the game process.
     void AndroidDeviceRows(trg::Ui& ui) {
+        const AndroidGpuRecord& record = driver_.record;
         ui.Heading("Graphics at the last game start");
-        const std::string ran = android_gpu::RanOn(android_gpu_);
-        ui.InfoGrid({{"Graphics card", android_gpu_.known ? android_gpu_.device : Tr("Known after the game starts once")},
-                     {"Vulkan driver", ran.empty() ? Tr("Not started yet") : ran},
-                     {"Vulkan version", android_gpu_.api.empty() ? Tr("Not started yet") : android_gpu_.api}});
+        const std::string ran = android_gpu::RanOn(record);
+        const std::string gpu = android_driver::PhysicalGpu(driver_.gl_renderer, driver_.device);
+        std::vector<std::pair<std::string, std::string>> rows = {
+            {"Graphics card", gpu.empty() ? Tr("Unknown") : gpu},
+            {"Vulkan driver", ran.empty() ? Tr("Not started yet") : ran},
+            {"Vulkan version", driver_.LastVulkanVersion()}};
+        if (!driver_.catalog.soc.empty()) rows.push_back({"SoC", driver_.catalog.soc});
+        if (driver_.device.api_level > 0) {
+            rows.push_back({"Android", driver_.AndroidName() + " (API " + std::to_string(driver_.device.api_level) + ")"});
+        }
+        if (record.known) {
+            if (!record.driver_request.empty()) {
+                rows.push_back({"Requested driver", android_gpu::ConfiguredLabel(record.driver_request)});
+            }
+            if (!record.driver_family.empty()) {
+                rows.push_back({"Driver family", android_driver::FamilyName(record.driver_family)});
+            }
+            if (!record.version.empty()) rows.push_back({"Driver version", record.version});
+            if (!record.driver_memory_mode.empty()) {
+                rows.push_back({"GPU memory mode", record.driver_memory_mode == "gmem" ? "GMEM" : "SYSMEM"});
+            }
+            if (const android_driver::Entry* entry = driver_.DriverOfKey(record.driver_key)) {
+                rows.push_back({"Driver origin", entry->Imported() ? "Imported" : "Bundled"});
+                rows.push_back({"Package SHA-256", entry->sha.substr(0, 16)});
+            }
+            if (!record.profile.empty()) rows.push_back({"Renderer profile", record.profile});
+            if (record.driver_recovery || (record.driver_family == "system" &&
+                                                 !record.driver_request.empty() &&
+                                                 record.driver_request != "system")) {
+                rows.push_back({"Fallback reason", record.driver_reason});
+            }
+            if (!record.missing.empty()) rows.push_back({"Missing features", record.missing});
+        }
+        ui.InfoGrid(rows);
+    }
+
+    // The app lists the drivers and applies every change; the native policy in this process says what the next game
+    // start loads.
+    void PollDriverAnswer() {
+        driver_.Poll(ImGui::GetTime());
+        const DriverAnswer answer = TakeDriverAnswer();
+        if (!answer.ready) return;
+        const bool listed = driver_.Receive(answer.ok, answer.catalog, answer.message);
+        const AndroidDriverFacts facts = AndroidDriverPolicyFacts();
+        android_driver::Device& device = driver_.device;
+        device = {facts.api_level, facts.kgsl, facts.chip_id, facts.mali, facts.drm_render_node, facts.page_size,
+                  driver_.catalog.gpu};
+        if (device.gpu.name.empty()) device.gpu = {facts.gpu_vendor_id, facts.gpu_device_id, facts.gpu_name};
+        android_driver::IdentifyMali(device, facts.gl_renderer);
+        driver_.gl_renderer = facts.gl_renderer;
+        driver_.android_release = facts.android_release;
+        driver_.next = android_driver::ParseNext(facts.next);
+        if (listed && !driver_.catalog.imported_id.empty()) driver_.OfferImported();
+        if (!answer.message.empty()) {
+            Log("GPU driver: %s", answer.message.c_str());
+            launcher_->SetStatus(TrValue(answer.message), 8.0);
+        }
+    }
+
+    // Play's shortcut to the section at the top of Display.
+    void GpuDriverShortcut(trg::Ui& ui) {
+        driver_.Shortcut(ui, [this] {
+            driver_.FocusSelector();
+            GoTo(PageId::kDisplay);
+        });
+    }
+
+    void GpuDriverRows(trg::Ui& ui) {
+        driver_.Rows(ui);
+    }
+
+    void AndroidRenderingRows(trg::Ui& ui) {
+        ui.Combo("Quad Rendering", kQuadRenderingHelp, kQuadListRouteKey, "default",
+                 {{"default", "Default"}, {"tessellation", "Tessellation"}, {"geometry", "Geometry Shader"},
+                  {"triangles", "Indexed Triangles (Experimental)"}});
+        // API level 0: no driver answer yet; the game checks the API itself.
+        const int api_level = driver_.device.api_level;
+        const bool hints_available = api_level == 0 || api_level >= 33;
+        ImGui::BeginDisabled(!hints_available);
+        ui.Toggle("Android Performance Hints", hints_available ? kPerformanceHintsHelp : kPerformanceHintsUnavailableHelp,
+                  kAndroidPerformanceHintsKey, false, "Off", "On");
+        ImGui::EndDisabled();
     }
 #else
     void DetectGraphics() {
@@ -1081,6 +1501,7 @@ private:
         c.theme = LauncherTheme();
 #if defined(__ANDROID__) && !defined(DCP_DUO)
         c.hints.clear();
+        c.mobile = MobileNavigation();
 #else
         c.hints = "Enter  Play     Alt+F4  Quit     Ctrl+S  Save";
 #endif
@@ -1192,7 +1613,8 @@ private:
     }
 
     ImTextureID FileIconTexture(const FileIconAsset& asset, int pixels) {
-        const std::string key = std::string(asset.file) + (asset.shapes ? std::string("#") + asset.shapes : std::string());
+        const std::string key = std::string(asset.file) + (asset.shapes ? std::string("#") + asset.shapes : std::string()) +
+                                (asset.original_colors ? "!" : "");
         const auto [icon, is_new] = file_icons_.try_emplace({key, pixels});
         if (is_new) {
             const std::vector<uint8_t> rgba = RenderFileIcon(asset, pixels);
@@ -1257,7 +1679,12 @@ private:
         const std::string title = ready && build_ ? std::string(StatusTitle(files_)) + " \xC2\xB7 " + build_->label
                                                   : StatusTitle(files_);
         const std::string detail = ready && build_ ? BuildMetadataText(*build_) : StatusDetail(files_);
-        ui.StatusCard(ready ? trg::Status::kReady : trg::Status::kAttention, title.c_str(), detail.c_str());
+#ifdef __ANDROID__
+        if (!storage_->available()) {
+            storage_->UnavailableCard(ui);
+        } else
+#endif
+            ui.StatusCard(ready ? trg::Status::kReady : trg::Status::kAttention, title.c_str(), detail.c_str());
         if (!install_failure_.empty()) {
             ui.Spacer(4);
             ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().warn_dot);
@@ -1273,16 +1700,25 @@ private:
             ImGui::PopStyleColor();
             ui.Spacer(4);
         }
+#ifdef __ANDROID__
+        GpuDriverShortcut(ui);
+#endif
         ui.Row("Game files");
         if (removing_build_) {
             ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-FLT_MIN, 0),
                                Tr("Removing installed version..."));
 #if defined(__ANDROID__) && !defined(DCP_DUO)
         } else if (AndroidCopyProgress()) {
+        } else if (StorageProgress(ui)) {
 #endif
         } else if (!ui.TaskProgress(install_)) {
-            const bool clicked = ready ? ImGui::Button(Tr("Reinstall game..."), ImVec2(-FLT_MIN, 0))
-                                       : ui.AccentButton("Install game...");
+            ImGui::BeginDisabled(!GameStorageUsable());
+            bool clicked = ready ? ImGui::Button(Tr("Reinstall game..."), ImVec2(-FLT_MIN, 0))
+                                 : ui.AccentButton("Install game...");
+            ImGui::EndDisabled();
+#ifdef __ANDROID__
+            clicked = std::exchange(open_reinstall_menu_, false) || clicked;
+#endif
             const InstallSourceDialog dialog{MobileDialogStyleFor(ui.theme(), ui.fonts(), ui.scale()), ready};
             if (const auto source = InstallSourceMenu(clicked, PackageKind::kBase, kMobileDialogs ? &dialog : nullptr)) {
                 BrowseAndInstall(*source);
@@ -1293,7 +1729,8 @@ private:
 
         ui.Row("Install update");
         if (removing_build_ || !ui.TaskProgress(install_)) {
-            ImGui::BeginDisabled(removing_build_ || !ready || BuildPinned() || CopyingPickedFolder());
+            ImGui::BeginDisabled(removing_build_ || !ready || BuildPinned() || CopyingPickedFolder() || GameStorageBusy() ||
+                                 !GameStorageUsable());
             const bool clicked = ImGui::Button(Tr("Install update..."), ImVec2(-FLT_MIN, 0));
             ImGui::EndDisabled();
             const InstallSourceDialog dialog{MobileDialogStyleFor(ui.theme(), ui.fonts(), ui.scale()), false};
@@ -1319,6 +1756,14 @@ private:
         }
 
         InstalledVersionRows(ui);
+#ifdef __ANDROID__
+        ui.Spacer(4);
+        storage_->Rows(ui, GameStorageBusy() || install_.running() || removing_build_ || CopyingPickedFolder());
+        std::string volume_id;
+        if (const StorageDecision decision = storage_->InstallDialog(ui, volume_id); decision != StorageDecision::kNone) {
+            ConfirmOffer(decision, volume_id);
+        }
+#endif
 
         ui.Toggle("Show this launcher", kShowLauncherHelp, kShowLauncherKey, true, "Off", "On");
         ui.EndRows();
@@ -1345,9 +1790,13 @@ private:
             launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
             return;
         }
-#if defined(__ANDROID__) && !defined(DCP_DUO)
-        if (CopyingPickedFolder()) {
+#ifdef __ANDROID__
+        if (CopyingPickedFolder() || GameStorageBusy() || storage_->offering() || removing_build_) {
             launcher_->SetStatus(Tr("Finish the current operation before choosing an installation source."), 6.0);
+            return;
+        }
+        if (!GameStorageUsable() && !(reinstall_elsewhere_ && kind == PackageKind::kBase)) {
+            launcher_->SetStatus(Tr("Game storage unavailable"), 6.0);
             return;
         }
         RequestAndroidPick(source, kind);
@@ -1440,6 +1889,28 @@ private:
         }
     }
 
+    void OpenOnline(OnlineTab tab) {
+        online_page_->ShowTab(tab);
+        GoTo(PageId::kOnline);
+    }
+
+    // Android: the installation's storage is present and holds it. Always true on the desktop.
+    bool GameStorageUsable() const {
+#ifdef __ANDROID__
+        return !storage_ || storage_->available();
+#else
+        return true;
+#endif
+    }
+
+    bool GameStorageBusy() const {
+#ifdef __ANDROID__
+        return storage_task_.running();
+#else
+        return false;
+#endif
+    }
+
     bool CopyingPickedFolder() const {
 #if defined(__ANDROID__) && !defined(DCP_DUO)
         return android_copy_.state == AndroidPick::State::kCopying;
@@ -1462,6 +1933,9 @@ private:
     void StartInstall(const std::string& picked, PackageKind kind = PackageKind::kBase,
                       bool replace_complete_package = false, std::shared_ptr<PickedDescriptor> descriptor = {}) {
         if (picked.empty() || install_.running() || prompts_.running() || BuildPinned()) {
+#ifdef __ANDROID__
+            if (!install_.running()) EndInstallTarget(false);
+#endif
             return;
         }
         install_failure_.clear();
@@ -1474,7 +1948,7 @@ private:
         outcome_ = std::make_shared<InstallResult>();
         const bool started = install_.Start(
             kInstallStartLabel,
-            [outcome = outcome_, source = PathFromUtf8(picked), roots = RootsOf(paths_),
+            [outcome = outcome_, source = PathFromUtf8(picked), roots = InstallRoots(),
              replace = files_ == GameFileState::kValid, kind, replace_complete_package, descriptor](trg::Task& task) {
                 InstallHooks hooks;
                 hooks.replace_active = replace;
@@ -1501,7 +1975,19 @@ private:
         if (started) {
             Log("%s from %s%s", kind == PackageKind::kUpdate ? "installing an update" : "installing the game",
                 picked.c_str(), replace_complete_package ? ", replacing the installed complete package" : "");
+#ifdef __ANDROID__
+            SetAndroidBusy(true);
+        } else {
+            EndInstallTarget(false);
+#endif
         }
+    }
+
+    GameRoots InstallRoots() const {
+#ifdef __ANDROID__
+        if (install_roots_) return *install_roots_;
+#endif
+        return RootsOf(paths_);
     }
 
     void RefreshInstalledVersions() {
@@ -1516,6 +2002,9 @@ private:
         voice_languages_ = VoiceLanguagesOffered(paths_.app0, build_);
         safe_mode_installed_ = InstalledSafeMode(paths_.app0);
         ApplySavedPatches();
+#ifdef __ANDROID__
+        if (storage_) storage_->Refresh(!installed_builds_.empty());
+#endif
     }
 
     // Runs every frame so a finished install is picked up whichever page is open.
@@ -1525,6 +2014,11 @@ private:
         if (state == trg::Task::State::kIdle) {
             return;
         }
+#ifdef __ANDROID__
+        SetAndroidBusy(false);
+        RemoveFolderCopy();
+        if (!removing_build_) EndInstallTarget(outcome_ && outcome_->ok());
+#endif
         if (removing_build_) {
             FinishRemoval(state, task_error);
             return;
@@ -1784,7 +2278,11 @@ private:
 
     void PageDisplay(trg::Ui& ui) {
         const DcpAspectRatio& previous_aspect = SavedAspectRatio();
-#if !defined(__ANDROID__) || defined(DCP_DUO) // Android: the game fills the screen; no window or monitor to choose
+#ifdef __ANDROID__ // the driver decides whether the game renders at all, so it comes first
+        GpuDriverRows(ui);
+        ui.Heading("Screen");
+#endif
+#ifndef __ANDROID__ // Android: the game fills the screen; no window or monitor to choose
         ui.Choice("Display mode", "Borderless Fullscreen fills the monitor. F11 switches while playing.", kDisplayModeKey,
                   "windowed", {{"windowed", "Windowed"}, {"borderless", "Borderless Fullscreen"}}, 2);
         ui.Row("Window size", kWindowSizeHelp);
@@ -1811,12 +2309,15 @@ private:
                   kTrueUltrawideKey, false, "Off", "On");
         ImGui::EndDisabled();
         CameraRows(ui);
-#if !defined(__ANDROID__) || defined(DCP_DUO) // Android: Vulkan only; the game picks Turnip or the system driver itself
+#ifndef __ANDROID__ // Android: Vulkan only; the GPU Driver section chooses the driver
         RendererRow(ui);
         ui.Row("Graphics card", kGraphicsCardHelp);
         GraphicsCardCombo();
 #endif
         ui.Toggle("VSync", kVSyncHelp, kVSyncKey, true, "Off", "On");
+#ifdef __ANDROID__
+        AndroidRenderingRows(ui);
+#endif
         std::vector<trg::Option> presentations;
         for (const PresentationChoice& choice : kPresentationChoices) {
             presentations.push_back({std::string(choice.key), std::string(choice.name)});
@@ -1860,7 +2361,7 @@ private:
         if (ImGui::BeginCombo("##window_size", WindowSizeLabel(current).c_str())) {
             for (const WindowSize size : WindowSizesFor(SavedAspectRatio())) {
                 const bool selected = size == current;
-                if (ImGui::Selectable(WindowSizeLabel(size).c_str(), selected) && !selected) {
+                if (trg::Selectable(WindowSizeLabel(size).c_str(), selected) && !selected) {
                     settings_.SetInt(kWindowWidthKey, size.width);
                     settings_.SetInt(kWindowHeightKey, size.height);
                 }
@@ -1877,7 +2378,7 @@ private:
         const std::string current = settings_.Get(kGraphicsCardKey);
         if (ImGui::BeginCombo("##graphics_card", current.c_str())) {
             for (const std::string& name : gpu_names_) {
-                if (ImGui::Selectable(name.c_str(), name == current) && name != current) {
+                if (trg::Selectable(name.c_str(), name == current) && name != current) {
                     settings_.Set(kGraphicsCardKey, name);
                 }
             }
@@ -1913,7 +2414,7 @@ private:
         if (ImGui::BeginCombo("##renderer", label(*current).c_str())) {
             for (const RendererChoice& choice : kRendererChoices) {
                 const bool selected = &choice == current;
-                if (ImGui::Selectable(label(choice).c_str(), selected) && !selected) {
+                if (trg::Selectable(label(choice).c_str(), selected) && !selected) {
                     settings_.Set(kRendererKey, std::string(choice.key));
                 }
             }
@@ -1925,7 +2426,7 @@ private:
         const int current = settings_.GetInt(kMonitorKey, 1);
         if (ImGui::BeginCombo("##monitor", MonitorLabel(current, displays_).c_str())) {
             for (int i = 1; i <= static_cast<int>(displays_.size()); ++i) {
-                if (ImGui::Selectable(MonitorLabel(i, displays_).c_str(), i == current) && i != current) {
+                if (trg::Selectable(MonitorLabel(i, displays_).c_str(), i == current) && i != current) {
                     settings_.SetInt(kMonitorKey, i);
                 }
             }
@@ -2053,6 +2554,12 @@ private:
 
     void PageControls(trg::Ui& ui) {
         ui.Info("Controller", "Automatic: Xbox controllers work without setup.");
+#ifdef __ANDROID__
+        if (!on_screen_controller_) on_screen_controller_.emplace(Utf8(dcp::OnScreenControllerFile(UserDir())));
+        dcp::ReloadTouchSettingsOnEntry(*on_screen_controller_, ImGui::GetFrameCount(), touch_page_frame_);
+        dcp::OnScreenControllerRow(ui, *on_screen_controller_);
+        dcp::SettingsButtonRow(ui, *on_screen_controller_);
+#endif
         ui.Row("Controller prompts", kControllerPromptsHelp);
         ControllerPromptsCombo(ui);
         if (build_ && !xbox_available_) {
@@ -2219,11 +2726,11 @@ private:
         ImGui::BeginDisabled(locked);
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##control", shown.c_str())) {
-            if (ImGui::Selectable(Tr("(none)"), targets == 0)) {
+            if (trg::Selectable(Tr("(none)"), targets == 0)) {
                 chosen = -1;
             }
             for (int target = 0; target < DCP_PAD_TARGET_COUNT; ++target) {
-                if (ImGui::Selectable(Tr(dcp_pad_target_label(target)), targets == (1u << target))) {
+                if (trg::Selectable(Tr(dcp_pad_target_label(target)), targets == (1u << target))) {
                     chosen = target;
                 }
             }
@@ -2355,7 +2862,7 @@ private:
         if (ImGui::BeginCombo("##controller_prompts", Tr(shown))) {
             for (const PromptStyle style : {PromptStyle::kPlayStation, PromptStyle::kXbox}) {
                 const bool selected = style == prompts_installed_;
-                if (ImGui::Selectable(Tr(PromptStyleLabel(style)), selected) && !selected) {
+                if (trg::Selectable(Tr(PromptStyleLabel(style)), selected) && !selected) {
                     StartPatches(style, safe_mode_installed_, PatchAction::kPrompts);
                 }
                 if (selected) {
@@ -2558,6 +3065,14 @@ private:
     void PageBugReport(trg::Ui& ui) { incident_page_->Draw(ui, CurrentReportFacts()); }
 
     void PageAbout(trg::Ui& ui) {
+#ifdef __ANDROID__
+        ui.Centered("Dragon's Crown Pro", trg::layout::kTextSection, ui.theme().accent, ui.fonts().bold);
+        ui.Centered((std::string(Tr("Android Port")) + " \xC2\xB7 v" DCP_PORT_VERSION).c_str(), trg::layout::kTextHelp,
+                    ui.theme().dim);
+        ui.Spacer(10);
+        ui.SponsorCard("Support the project", "This free, open-source project is developed in my spare time.");
+        ui.Spacer(10);
+#else
         ui.SponsorCard(
             "This open source PC port is maintained and developed in my free time. If you enjoy the project and would "
             "like to support its continued development, you can sponsor my work on GitHub.",
@@ -2565,13 +3080,12 @@ private:
         ui.Paragraph("Dragon's Crown Pro for PlayStation 4, running natively on this PC. The game itself is not included; "
                      "it runs from the user's own copy.");
         ui.Spacer(4);
+#endif
         std::error_code ec;
         const std::filesystem::path user = PathFromUtf8(config_.user_dir ? config_.user_dir : "user");
         std::filesystem::create_directories(user, ec);
-#if defined(__ANDROID__) && !defined(DCP_DUO) // Android: the app's private storage, which no file manager opens
-        ui.InfoGrid({{"Game files", std::filesystem::is_directory(paths_.app0, ec) ? Utf8(paths_.app0) : Tr("Not installed")},
-                     {"Saves and settings", Utf8(user)}});
-#else
+// Android's private storage opens in no file manager: its paths are listed under Game files below.
+#ifndef __ANDROID__
         if (std::filesystem::is_directory(paths_.app0, ec)) {
             ui.FolderRow("Game files", "Where the prepared game is read from.", "Open game folder", Utf8(paths_.app0));
         }
@@ -2611,13 +3125,30 @@ private:
 #else
         const char* platform = "Linux x86-64 (experimental)";
 #endif
+#ifdef __ANDROID__
+        if (ui.Section("Device information")) {
+            AndroidDeviceRows(ui);
+        }
+        if (ui.Section("Game files")) {
+            ui.InfoGrid(
+                {{"Game files", std::filesystem::is_directory(paths_.app0, ec) ? Utf8(paths_.app0) : Tr("Not installed")},
+                 {"Saves and settings", Utf8(user)}});
+        }
+        if (ui.Section("Project information")) {
+            ui.Paragraph("Dragon's Crown Pro for PlayStation 4, running natively on this PC. The game itself is not "
+                         "included; it runs from the user's own copy.");
+            PortFacts(ui, platform);
+        }
+#else
+        PortFacts(ui, platform);
+#endif
+    }
+
+    void PortFacts(trg::Ui& ui, const char* platform) {
         ui.InfoGrid({{"Port version", DCP_PORT_VERSION},
                      {"Game", InstalledGameName(files_, build_)},
                      {"Renderer", "Vulkan"},
                      {"Platform", platform}});
-#if defined(__ANDROID__) && !defined(DCP_DUO)
-        AndroidDeviceRows(ui);
-#endif
         char libraries[96];
         std::snprintf(libraries, sizeof(libraries), "SDL %d.%d.%d  \xC2\xB7  Dear ImGui %s  \xC2\xB7  TRG Launcher %s",
                       SDL_VERSIONNUM_MAJOR(SDL_GetVersion()), SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
@@ -2670,8 +3201,12 @@ private:
     std::vector<Display> displays_;
     std::vector<std::string> gpu_names_;
     GraphicsCards cards_;
-#if defined(__ANDROID__) && !defined(DCP_DUO)
-    AndroidGpuRecord android_gpu_;
+#ifdef __ANDROID__
+    AndroidDriverPage driver_{[](const std::string& command) {
+                                  Log("GPU driver: %s", command.c_str());
+                                  SendDriverCommand(command);
+                              },
+                              [](const std::string& reason) { Log("GPU driver: %s", reason.c_str()); }};
 #endif
     trg::Fonts fonts_;
     std::unique_ptr<trg::Launcher> launcher_;
@@ -2685,6 +3220,10 @@ private:
     std::unique_ptr<SavePage> save_page_;
     std::optional<SavePick> browser_save_pick_;
     std::unique_ptr<IncidentPage> incident_page_;
+#ifdef __ANDROID__
+    std::optional<trg::TextFileSettings> on_screen_controller_;
+    int touch_page_frame_ = 0;
+#endif
     PlayAttemptDetector play_attempts_;
     PlayGate play_;
     ProblemDialog problem_;
@@ -2721,6 +3260,22 @@ private:
 #if defined(__ANDROID__) && !defined(DCP_DUO)
     PackageKind android_pick_kind_ = PackageKind::kBase;
     AndroidPick android_copy_; // kCopying while the activity copies a chosen folder into the app
+    std::unique_ptr<AndroidStoragePage> storage_;
+    uint64_t volumes_serial_ = 0;
+    bool volumes_changed_ = false;
+    enum class StorageJob { kNone, kAnalyze, kMove, kRefresh, kRemoveRetired } storage_job_ = StorageJob::kNone;
+    std::shared_ptr<android::SourceAnalysis> analysis_;
+    std::shared_ptr<android::storage::MoveResult> move_result_;
+    MoveMeter move_meter_; // before storage_task_, whose thread writes it until the task is joined
+    trg::Task storage_task_;
+    std::shared_ptr<PickedDescriptor> offered_descriptor_;
+    bool offered_folder_ = false;
+    PackageKind offered_kind_ = PackageKind::kBase;
+    std::filesystem::path folder_root_; // where the confirmed folder is copied for its installation
+    std::optional<GameRoots> install_roots_; // the confirmed target, when it is not the active location
+    bool install_target_pending_ = false;    // that target becomes the active location only after a validated install
+    bool reinstall_elsewhere_ = false;       // Change Location: install again while the storage is absent
+    bool open_reinstall_menu_ = false;
 #endif
 };
 

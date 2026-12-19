@@ -757,6 +757,43 @@ test('Android figures show their sample sizes and withhold comparisons from too 
   assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
 });
 
+const androidCards = (page) => Object.fromEntries(page.get('ad-cards').find((n) => n.hasClass('card')).map((card) => {
+  const [label, value, detail] = card.children.map((c) => c.textContent);
+  return [label, { value, detail }];
+}));
+
+test('Android cards keep the figure apart from the runs behind it', async () => {
+  const env = makeLobby();
+  const measured = { outcome: 'normal', duration_s: 600, foreground_s: 600, frames: 18000, rss_peak_mib: 1942,
+    frame_ms: [0, 0, 0, 0, 0, 18000, 0, 0, 0, 0, 0, 0, 0, 0] };
+  const reports = [];
+  for (let i = 1; i <= MIN_SAMPLE; i++) reports.push(androidReport(i, { session: { ...measured, pss_peak_mib: 2200,
+    pss_avg_mib: i <= 2 ? 2145 : undefined } }));
+  reports.push(androidReport(100, { session: { outcome: 'killed', duration_s: 30 } }));
+  shareAndroid(env, reports);
+  const page = await dashboard(env, 30);
+  const cards = androidCards(page);
+  assert.deepEqual(cards['Android Runs'], { value: '6', detail: 'last 30 days' });
+  assert.deepEqual(cards['Normal Exits'], { value: '5', detail: '83.3% of runs' });
+  assert.deepEqual(cards['Abnormal Exits'], { value: '1', detail: '16.7% of runs' });
+  assert.deepEqual(cards['Crash Rate'], { value: '0%', detail: '0 of 6 runs' });
+  assert.deepEqual(cards['Average FPS'], { value: '30 FPS', detail: '5 of 6 runs' });
+  assert.deepEqual(cards['Frame Time p95'], { value: '33.4 ms', detail: '5 of 6 runs' });
+  assert.deepEqual(cards['Average Peak RSS'], { value: '1,942 MiB', detail: '5 of 6 runs' });
+  assert.deepEqual(cards['Average PSS'], { value: '–', detail: '2 of 6 runs · needs 5' });
+  assert.ok(Object.values(cards).every((c) => c.detail));
+  assert.ok(!/\bn=/.test(page.get('ad-cards').textContent));
+  assert.ok(!/NaN|Infinity|undefined|\[object/.test(everyText(page)));
+});
+
+test('Android counts from too few runs are not turned into percentages', async () => {
+  const env = makeLobby();
+  shareAndroid(env, [androidReport(1), androidReport(2)]);
+  const cards = androidCards(await dashboard(env, 30));
+  assert.deepEqual(cards['Normal Exits'], { value: '2', detail: '2 of 2 runs' });
+  assert.deepEqual(cards['Crash Rate'], { value: '–', detail: '0 of 2 runs' });
+});
+
 test('a filter selection reloads the section with only the matching runs', async () => {
   const env = makeLobby();
   shareAndroid(env, [androidReport(1), androidReport(2, { device: { android: '13', model: 'Edge30' } })]);
@@ -764,8 +801,9 @@ test('a filter selection reloads the section with only the matching runs', async
   page.get('ad-android').value = '13';
   page.get('ad-android').fire('change');
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
-  const runs = page.get('ad-cards').find((n) => n.hasClass('card'))[0].textContent;
-  assert.equal(runs, 'Android Runs1');
+  const cards = androidCards(page);
+  assert.equal(cards['Android Runs'].value, '1');
+  assert.equal(cards['Average FPS'].detail, '1 of 1 runs · needs 5');
   assert.equal(page.get('ad-android').value, '13');
   assert.deepEqual(page.get('ad-android').children.map((o) => o.value).sort(), ['', '13', '14']);
 });
@@ -808,8 +846,9 @@ test('the whole dashboard script lists every reported version with counts that m
   const page = await dashboard(env, 30);
   assert.match(page.get('status').textContent, /^Updated /);
   const cells = clientsRows(page);
-  assert.deepEqual(cells.map((c) => [c[0], c[1], c[2], c[8], c[10]]).sort(),
-    [['1.7.0', 'Windows', '1', '1', '1'], ['7.5', 'Windows', '1', '2', '2'], ['7.6', 'Windows', '1', '1', '1']]);
+  assert.deepEqual(cells.map((c) => [c[0], c[1], c[2], c[3], c[9], c[11]]).sort(),
+    [['1.7.0', 'Windows', '(not stated)', '1', '1', '1'], ['7.5', 'Windows', '(not stated)', '1', '2', '2'],
+      ['7.6', 'Windows', '(not stated)', '1', '1', '1']]);
   assert.equal(page.get('d-clients-note').textContent, '4 connections · 4 accounts · 4 counted online · format 2');
   const chart = page.get('d-version').textContent;
   for (const v of ['v1.7.0', 'v7.5', 'v7.6']) assert.ok(chart.includes(v), v);
@@ -843,9 +882,38 @@ test('an older lobby\'s list of rows is still shown, with the columns it lacks m
   connectVersions(env, ['7.5']);
   const page = await dashboardWithClients(env, [{ version: '7.5', platform: 'Windows', online_protocol: 1, game: 'g', kind: 'game',
     listed: false, in_room: false, flags: ['combat_room'], connections: 2, accounts: 1 }]);
-  assert.deepEqual(clientsRows(page), [['7.5', 'Windows', '1', 'g', 'game', 'no', 'no', 'combat_room', '2', '1', '(not stated)']]);
+  assert.deepEqual(clientsRows(page), [['7.5', 'Windows', '(not stated)', '1', 'g', 'game', 'no', 'no', 'combat_room', '2', '1',
+    '(not stated)']]);
 });
 
 test('the panel never starts blank, and a summary that cannot load leaves the first message in place', () => {
   assert.match(ADMIN_HTML, /id="d-clients-note" class="empty">Waiting for the first summary\./);
+});
+
+test('the Shared Online section names each client with a shape and text, and shows reported text only as text', async () => {
+  const env = makeLobby({ log: () => {} });
+  const crown = { game: 'DragonsCrownPro', online_protocol: 1, version: 'OpenCrown 1.4', platform: 'Android', client: 'OpenCrown' };
+  const host = env.connect('198.51.100.1');
+  assert.equal(host.hello({ ...crown, name: 'SecretAlice' }).code, 'ok');
+  const { room } = host.call('room.create', ROOM);
+  const guest = env.connect('198.51.100.2');
+  assert.equal(guest.hello({ online_protocol: 1, version: '2.1.0', platform: 'Windows', game: 'DragonsCrownPro', client: 'DCP-PC' })
+    .code, 'ok');
+  assert.equal(guest.call('room.join', { code: room.code }).code, 'ok');
+  const odd = env.connect('198.51.100.3');
+  assert.equal(odd.hello({ online_protocol: 1, version: '<img src=x>', client: '<script>x</script>' }).code, 'ok');
+  const page = await dashboard(env, 30);
+  assert.match(page.get('status').textContent, /^Updated /);
+  const projects = page.get('so-projects').textContent;
+  for (const text of ['OpenCrown', 'Dragon\'s Crown Pro', 'Other client', 'Legacy or unknown client', 'v1.4', 'Android']) {
+    assert.ok(projects.includes(text), text);
+  }
+  assert.ok(page.get('so-projects').find((n) => n.tag === 'svg').length >= 4);
+  assert.match(page.get('so-classes').textContent, /Mixed clients1/);
+  const active = page.get('so-active').textContent;
+  assert.ok(active.includes('Dragon\'s Crown Pro PC + OpenCrown') && active.includes('Android, Windows'), active);
+  const text = everyText(page);
+  for (const secret of ['SecretAlice', room.code, host.account, '198.51.100']) assert.ok(!text.includes(secret), secret);
+  assert.ok(!page.get('so-projects').find((n) => n.tag === 'script' || n.tag === 'img').length);
+  assert.ok(page.get('so-h-projects').textContent.includes('OpenCrown'));
 });

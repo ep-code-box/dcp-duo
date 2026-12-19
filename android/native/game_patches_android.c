@@ -657,6 +657,7 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     runtime_cheats_set_online(runtime_online_play_enabled());
     runtime_cheats_set_use_sink(cheat_used);
     runtime_cheats_set_benefit_sink(cheat_benefit);
+    runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
 #else
     runtime_cheats_set_use_sink(boss_battle_telemetry_cheat_used);
@@ -793,7 +794,9 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     if (known && frames > 1) {
         if (native_frames_install(image, size, entry, key, frames, REGION(DCP_PATCH_NATIVE_FRAMES))) {
             dcpgpu_native_frames_activate(frames);
+#ifdef DCP_ANDROID_GPU
             boss_battle_telemetry_set_frames_per_tick(frames);
+#endif
             applied(out, "Native frames");
         } else unavailable(out, "Native frames", "sites not verified, frames above 60 FPS are repeated");
     }

@@ -30,9 +30,12 @@ final class AndroidText {
         m.put("Comms Wheel (online: right stick picks, Cross sends, Circle cancels)",
                 "Roda de comunicação (online: o analógico direito escolhe, Xis envia, Bola cancela)");
         m.put("Touchpad right click", "Clique direito do touchpad");
-        m.put("Touch controls (Auto hides them while a gamepad is connected)",
-                "Controles de toque (Automático os oculta enquanto um controle estiver conectado)");
-        m.put("Auto", "Automático");
+        m.put("On-screen Controller", "Controle na tela");
+        m.put("Show virtual controls during gameplay, even when a physical controller is connected",
+                "Mostra os controles virtuais durante o jogo, mesmo com um controle físico conectado");
+        m.put("Show Settings Button", "Mostrar botão de configurações");
+        m.put("The ≡ button at the top of the screen. When Off, open this menu with the Android Back gesture or button; the launcher's Controls page turns it back on",
+                "O botão ≡ no alto da tela. Desligado, abra este menu com o gesto ou o botão Voltar do Android; a página Controles do launcher o liga de novo");
         m.put("On", "Ligado");
         m.put("Off", "Desligado");
         m.put("Opacity", "Opacidade");
@@ -64,6 +67,7 @@ final class AndroidText {
         m.put("Drag to move · −/+ to resize · DONE when finished",
                 "Arraste para mover · −/+ para redimensionar · CONCLUIR ao terminar");
         m.put("On-screen PlayStation controller", "Controle PlayStation na tela");
+        m.put("On-screen Xbox controller", "Controle Xbox na tela");
         m.put("Enter text", "Digite o texto");
         m.put("OK", "OK");
         m.put("Back returns to the launcher.", "Voltar retorna ao launcher.");
@@ -88,6 +92,11 @@ final class AndroidText {
         m.put("Device diagnostics", "Diagnóstico do dispositivo");
         m.put("Vulkan capability report", "Relatório de recursos do Vulkan");
         m.put("Export diagnostic log", "Exportar registro de diagnóstico");
+        m.put("Log copy for USB (Download)", "Cópia dos registros para USB (Download)");
+        m.put("While on, a filtered copy of the session logs is kept in Download/DragonsCrownProPC/Logs "
+                + "for collecting over USB; return to the launcher to fill it. Other apps that open Downloads can read it.",
+                "Enquanto ligada, uma cópia filtrada dos registros das sessões fica em Download/DragonsCrownProPC/Logs "
+                + "para ser coletada por USB; volte ao launcher para preenchê-la. Outros apps que abrem Downloads podem lê-la.");
         m.put("Back to the launcher", "Voltar ao launcher");
         m.put("Cancel the running operation", "Cancelar a operação em andamento");
         m.put("Stop the operation now", "Parar a operação agora");
@@ -176,7 +185,7 @@ final class AndroidText {
         return game == null || game.isEmpty() ? ENGLISH : of(new File(game));
     }
 
-    private static String value(String ini, String key) {
+    static String value(String ini, String key) {
         if (ini == null) return "";
         for (String line : ini.split("\n")) {
             int equals = line.indexOf('=');

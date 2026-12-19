@@ -589,6 +589,7 @@ private:
 
     /// Collects various information from the device.
     void CollectDeviceParameters();
+    std::string DriverCacheSuffix() const;
     void CollectPhysicalMemoryInfo();
     void CollectImageFormatInfo();
     void CollectToolingInfo() const;

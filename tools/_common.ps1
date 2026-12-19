@@ -5,6 +5,26 @@ $ErrorActionPreference = 'Stop'
 $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # ANDROID_HOME, ANDROID_SDK_ROOT, then the Android Studio default; $null when none holds an SDK.
+# UbuntuBuild when it is registered, or $null: the Linux side builds nowhere else.
+function Find-LinuxDistro {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $null }
+    $registered = @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })
+    if ($registered -contains 'UbuntuBuild') { return 'UbuntuBuild' }
+    return $null
+}
+
+# Ctrl+C skips Stop-Transcript, which would keep recording the caller's terminal into the build log: an unwrapped build
+# script runs itself once inside this guard.
+function Invoke-GuardedBuild([string]$Script, $Bound) {
+    $env:DCP_BUILD_GUARD = '1'
+    $env:DCP_BUILD_TRANSCRIPT = ''
+    try { & $Script @Bound }
+    finally {
+        if ($env:DCP_BUILD_TRANSCRIPT) { try { Stop-Transcript | Out-Null } catch { $null = $_ } }
+        Remove-Item env:DCP_BUILD_GUARD, env:DCP_BUILD_TRANSCRIPT -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-AndroidSdk {
     $markers = @('cmdline-tools', 'platform-tools', 'platforms', 'ndk', 'build-tools')
     $defaults = @()
@@ -52,6 +72,7 @@ function Start-BuildLog([string]$Project, [string]$Configuration, [string]$Mode)
     try { Start-Transcript -LiteralPath $path -Append -Force | Out-Null }
     catch { Write-Warn "Build log unavailable: $($_.Exception.Message)"; return }
     $script:BuildLogPath = $path
+    if ($env:DCP_BUILD_GUARD) { $env:DCP_BUILD_TRANSCRIPT = $path }
     Write-Host "Build log:     $path"
     Write-Host "Project:       $Project"
     Write-Host "Configuration: $Configuration"
@@ -74,6 +95,7 @@ function Stop-BuildLog([int]$ExitCode) {
     Write-Host "Finished:      $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))"
     Write-Host "Result:        $(if ($ExitCode -eq 0) { 'success' } else { 'failure' }), exit code $ExitCode"
     try { Stop-Transcript | Out-Null } catch { }
+    if ($env:DCP_BUILD_GUARD) { $env:DCP_BUILD_TRANSCRIPT = '' }
     Write-Host "Build log: $path"
 }
 
@@ -429,13 +451,13 @@ function Sync-GpuDependencies([string]$Descriptor = (Join-Path $script:RepoRoot 
         & git -C $dir init --quiet
         & git -C $dir fetch --quiet --depth 1 $url $commit
         if ($LASTEXITCODE -ne 0) { Stop-Tool "git fetch failed for $url" }
-        & git -C $dir -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+        & git -C $dir -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD
         if (Test-Path -LiteralPath (Join-Path $dir '.gitmodules')) {
             & git -C $dir submodule update --quiet --init --recursive --depth 1
             if ($LASTEXITCODE -ne 0) { Stop-Tool "submodules of $path failed" }
         }
         foreach ($patch in $patches) {
-            & git -C $dir apply $patch.FullName
+            & git -C $dir -c core.autocrlf=false apply $patch.FullName
             if ($LASTEXITCODE -ne 0) { Stop-Tool "patch $($patch.Name) does not apply to $path" }
         }
         [System.IO.File]::WriteAllText($stamp, $expected, [System.Text.Encoding]::ASCII)

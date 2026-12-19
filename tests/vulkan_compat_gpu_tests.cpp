@@ -1,18 +1,27 @@
 // Headless Vulkan execution of the compatibility fallbacks on this machine's GPU (no window, no surface): each scenario
 // caps the instance to its profile, installs the renderer's compatibility runtime and checks what the GPU wrote,
-// including rect and quad lists drawn through the renderer's generated tessellation shaders.
+// including rect and quad lists drawn through the renderer's generated tessellation and geometry shaders.
 // Validation layer errors fail a scenario when the layer is installed; no usable device reports SKIPPED.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/renderer_vulkan/vk_compat_device.h"
 
+#include "shader_recompiler/backend/spirv/emit_spirv_bda.h"
+#include "shader_recompiler/backend/spirv/emit_spirv_nan_safe.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
+#include "shader_recompiler/profile.h"
 // The renderer's headers are built without -Wall; keep this file's own warnings on.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-variable"
@@ -23,7 +32,14 @@
 #include "compat_fill_vert.h"
 #include "compat_patch_frag.h"
 #include "compat_patch_vert.h"
+#include "compat_quad_clip_frag.h"
+#include "compat_quad_clip_vert.h"
+#include "compat_quad_frag.h"
+#include "compat_quad_vert.h"
 #include "compat_store_comp.h"
+#include "fault_buffer_process_comp.h"
+#include "video_core/buffer_cache/fault_report.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
@@ -104,6 +120,8 @@ struct Buffer {
     vk::DeviceMemory memory;
     void* mapped = nullptr;
 };
+
+constexpr u32 kBdaQueries = 4096;
 
 class Gpu {
 public:
@@ -498,6 +516,471 @@ void TestRectQuadTessellation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore time
     gpu.Destroy(readback);
 }
 
+enum class QuadRoute { Tessellation, Geometry, Triangles };
+
+constexpr u32 kQuadColors = 0, kQuadAffine = 1, kQuadTexture = 2, kQuadTranslucent = 3, kQuadPerspective = 4,
+              kQuadFlat = 5;
+
+struct QuadCase {
+    const char* name;
+    u32 mode;
+    bool clip = false;
+    u32 clip_mask = 0;
+    bool provoking_last = false;
+    bool indexed = false;
+};
+
+/// Shared state of the quad list interpolation cases: target, readback, a 32x32 texture of four 16x16
+/// regions (red, green / blue, white) and the test shaders with and without clip distance emulation.
+struct QuadRig {
+    Gpu& gpu;
+    vk::CommandPool pool;
+    vk::Semaphore timeline;
+    u64& tick;
+    Image color{};
+    Image texture{};
+    Buffer readback{};
+    Buffer upload{};
+    Buffer indices{};
+    Buffer triangle_indices{};
+    vk::Sampler sampler{};
+    vk::DescriptorSetLayout set_layout{};
+    vk::DescriptorPool descriptor_pool{};
+    vk::DescriptorSet set{};
+    vk::PipelineLayout layout{};
+    std::array<vk::ShaderModule, 2> vert{};
+    std::array<vk::ShaderModule, 2> frag{};
+};
+
+void SubmitAndWait(QuadRig& rig, vk::CommandBuffer cmd) {
+    ++rig.tick;
+    const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                        .pSignalSemaphoreValues = &rig.tick};
+    const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                .commandBufferCount = 1,
+                                .pCommandBuffers = &cmd,
+                                .signalSemaphoreCount = 1,
+                                .pSignalSemaphores = &rig.timeline};
+    CHECK(rig.gpu.queue.submit(submit) == vk::Result::eSuccess);
+    const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &rig.timeline, .pValues = &rig.tick};
+    CHECK(rig.gpu.device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+}
+
+constexpr std::array<std::array<u8, 4>, 4> kQuadCornerColors{{
+    {255, 0, 0, 255},
+    {0, 255, 0, 255},
+    {0, 0, 255, 255},
+    {255, 255, 255, 255},
+}};
+
+/// Corner colors by quadrant: top left, top right, bottom right, bottom left (the vertex order).
+u32 QuadrantCorner(u32 x, u32 y) {
+    const bool right = x >= Gpu::kSize / 2;
+    const bool bottom = y >= Gpu::kSize / 2;
+    return bottom ? (right ? 2u : 3u) : (right ? 1u : 0u);
+}
+
+void CreateQuadRig(QuadRig& rig) {
+    Gpu& gpu = rig.gpu;
+    const vk::Device device = gpu.device;
+    rig.color = gpu.MakeImage(vk::Format::eR8G8B8A8Unorm,
+                              vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc,
+                              vk::ImageAspectFlagBits::eColor);
+    rig.texture = gpu.MakeImage(vk::Format::eR8G8B8A8Unorm,
+                                vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst,
+                                vk::ImageAspectFlagBits::eColor);
+    rig.readback = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferDst);
+    rig.upload = gpu.MakeBuffer(Gpu::kSize * Gpu::kSize * 4, vk::BufferUsageFlagBits::eTransferSrc);
+    rig.indices = gpu.MakeBuffer(4 * sizeof(u16), vk::BufferUsageFlagBits::eIndexBuffer);
+    rig.triangle_indices = gpu.MakeBuffer(6 * sizeof(u32), vk::BufferUsageFlagBits::eIndexBuffer);
+    auto* texels = static_cast<u8*>(rig.upload.mapped);
+    for (u32 y = 0; y < Gpu::kSize; ++y) {
+        for (u32 x = 0; x < Gpu::kSize; ++x) {
+            std::memcpy(texels + (y * Gpu::kSize + x) * 4, kQuadCornerColors[QuadrantCorner(x, y)].data(), 4);
+        }
+    }
+    const std::array<u16, 4> quad_indices{0, 1, 2, 3};
+    std::memcpy(rig.indices.mapped, quad_indices.data(), sizeof(quad_indices));
+
+    rig.sampler = device
+                      .createSampler({.magFilter = vk::Filter::eNearest,
+                                      .minFilter = vk::Filter::eNearest,
+                                      .mipmapMode = vk::SamplerMipmapMode::eNearest,
+                                      .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+                                      .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+                                      .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+                                      .maxLod = 0.0f})
+                      .value;
+    const vk::DescriptorSetLayoutBinding binding{.binding = 0,
+                                                 .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                                 .descriptorCount = 1,
+                                                 .stageFlags = vk::ShaderStageFlagBits::eFragment};
+    rig.set_layout = device.createDescriptorSetLayout({.bindingCount = 1, .pBindings = &binding}).value;
+    const vk::DescriptorPoolSize pool_size{.type = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1};
+    rig.descriptor_pool =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size}).value;
+    rig.set = device.allocateDescriptorSets({.descriptorPool = rig.descriptor_pool,
+                                             .descriptorSetCount = 1,
+                                             .pSetLayouts = &rig.set_layout})
+                  .value.front();
+    const vk::DescriptorImageInfo image_info{.sampler = rig.sampler,
+                                             .imageView = rig.texture.view,
+                                             .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
+    const vk::WriteDescriptorSet write{.dstSet = rig.set,
+                                       .dstBinding = 0,
+                                       .descriptorCount = 1,
+                                       .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                                       .pImageInfo = &image_info};
+    device.updateDescriptorSets(1, &write, 0, nullptr);
+    const vk::PushConstantRange push{
+        .stageFlags = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, .size = 8};
+    rig.layout = device
+                     .createPipelineLayout({.setLayoutCount = 1,
+                                            .pSetLayouts = &rig.set_layout,
+                                            .pushConstantRangeCount = 1,
+                                            .pPushConstantRanges = &push})
+                     .value;
+    rig.vert = {gpu.Module(COMPAT_QUAD_VERT), gpu.Module(COMPAT_QUAD_CLIP_VERT)};
+    rig.frag = {gpu.Module(COMPAT_QUAD_FRAG), gpu.Module(COMPAT_QUAD_CLIP_FRAG)};
+
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = rig.pool, .commandBufferCount = 1}).value.front();
+    CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+    Barrier(cmd, rig.texture.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+            vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
+    cmd.copyBufferToImage(rig.upload.buffer, rig.texture.image, vk::ImageLayout::eTransferDstOptimal,
+                          vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                              .imageExtent = {Gpu::kSize, Gpu::kSize, 1}});
+    Barrier(cmd, rig.texture.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eTransferDstOptimal,
+            vk::ImageLayout::eShaderReadOnlyOptimal, vk::PipelineStageFlagBits2::eCopy,
+            vk::AccessFlagBits2::eTransferWrite, vk::PipelineStageFlagBits2::eFragmentShader,
+            vk::AccessFlagBits2::eShaderSampledRead);
+    CHECK(cmd.end() == vk::Result::eSuccess);
+    SubmitAndWait(rig, cmd);
+    device.freeCommandBuffers(rig.pool, cmd);
+}
+
+void DestroyQuadRig(QuadRig& rig) {
+    const vk::Device device = rig.gpu.device;
+    for (u32 i = 0; i < 2; ++i) {
+        device.destroyShaderModule(rig.vert[i]);
+        device.destroyShaderModule(rig.frag[i]);
+    }
+    device.destroyPipelineLayout(rig.layout);
+    device.destroyDescriptorPool(rig.descriptor_pool);
+    device.destroyDescriptorSetLayout(rig.set_layout);
+    device.destroySampler(rig.sampler);
+    rig.gpu.Destroy(rig.color);
+    rig.gpu.Destroy(rig.texture);
+    rig.gpu.Destroy(rig.readback);
+    rig.gpu.Destroy(rig.upload);
+    rig.gpu.Destroy(rig.indices);
+    rig.gpu.Destroy(rig.triangle_indices);
+}
+
+/// The fragment inputs the renderer passes to the generated stages: a smooth parameter and a flat one.
+Shader::HwFragmentRuntimeInfo QuadFragmentInputs(bool clip) {
+    Shader::HwFragmentRuntimeInfo fs{};
+    fs.num_inputs = 2;
+    fs.inputs[0] = {.param_index = 0, .is_default = false, .is_flat = false, .default_value = 0};
+    fs.inputs[1] = {.param_index = 1, .is_default = false, .is_flat = true, .default_value = 0};
+    fs.clip_distance_emulation = clip;
+    return fs;
+}
+
+const u8* DrawQuad(QuadRig& rig, QuadRoute route, const QuadCase& c) {
+    using Shader::Backend::SPIRV::AuxShaderType;
+    using Shader::Backend::SPIRV::EmitAuxilaryTessShader;
+    using Shader::Backend::SPIRV::EmitQuadListGeometryShader;
+    constexpr u32 kSpirv13 = 0x00010300;
+    Gpu& gpu = rig.gpu;
+    const vk::Device device = gpu.device;
+    const auto fs = QuadFragmentInputs(c.clip);
+    const bool tess = route == QuadRoute::Tessellation;
+    std::vector<vk::ShaderModule> generated;
+    std::vector<vk::PipelineShaderStageCreateInfo> stages{
+        {.stage = vk::ShaderStageFlagBits::eVertex, .module = rig.vert[c.clip], .pName = "main"}};
+    if (tess) {
+        generated.push_back(gpu.Module(EmitAuxilaryTessShader(AuxShaderType::QuadListTCS, fs, kSpirv13)));
+        generated.push_back(gpu.Module(EmitAuxilaryTessShader(AuxShaderType::PassthroughTES, fs, kSpirv13)));
+        stages.push_back(
+            {.stage = vk::ShaderStageFlagBits::eTessellationControl, .module = generated[0], .pName = "main"});
+        stages.push_back(
+            {.stage = vk::ShaderStageFlagBits::eTessellationEvaluation, .module = generated[1], .pName = "main"});
+    } else if (route == QuadRoute::Geometry) {
+        generated.push_back(gpu.Module(EmitQuadListGeometryShader(fs, c.provoking_last, kSpirv13)));
+        stages.push_back({.stage = vk::ShaderStageFlagBits::eGeometry, .module = generated[0], .pName = "main"});
+    }
+    stages.push_back({.stage = vk::ShaderStageFlagBits::eFragment, .module = rig.frag[c.clip], .pName = "main"});
+
+    const bool blend = c.mode == kQuadTranslucent;
+    const vk::PipelineVertexInputStateCreateInfo vertex_input{};
+    const vk::PipelineInputAssemblyStateCreateInfo assembly{
+        .topology = tess                              ? vk::PrimitiveTopology::ePatchList
+                    : route == QuadRoute::Triangles ? vk::PrimitiveTopology::eTriangleList
+                                                    : vk::PrimitiveTopology::eLineListWithAdjacency};
+    const vk::PipelineTessellationStateCreateInfo tessellation{.patchControlPoints = 4};
+    const vk::PipelineViewportStateCreateInfo viewport{.viewportCount = 1, .scissorCount = 1};
+    const vk::PipelineRasterizationStateCreateInfo raster{.cullMode = vk::CullModeFlagBits::eNone, .lineWidth = 1.0f};
+    const vk::PipelineMultisampleStateCreateInfo multisample{.rasterizationSamples = vk::SampleCountFlagBits::e1};
+    const vk::PipelineColorBlendAttachmentState blend_state{
+        .blendEnable = blend,
+        .srcColorBlendFactor = vk::BlendFactor::eSrcAlpha,
+        .dstColorBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+        .colorBlendOp = vk::BlendOp::eAdd,
+        .srcAlphaBlendFactor = vk::BlendFactor::eSrcAlpha,
+        .dstAlphaBlendFactor = vk::BlendFactor::eOneMinusSrcAlpha,
+        .alphaBlendOp = vk::BlendOp::eAdd,
+        .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                          vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA};
+    const vk::PipelineColorBlendStateCreateInfo blending{.attachmentCount = 1, .pAttachments = &blend_state};
+    const vk::DynamicState dynamic_states[] = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+    const vk::PipelineDynamicStateCreateInfo dynamic{.dynamicStateCount = 2, .pDynamicStates = dynamic_states};
+    const vk::Format color_format = vk::Format::eR8G8B8A8Unorm;
+    const vk::PipelineRenderingCreateInfo rendering_ci{.colorAttachmentCount = 1,
+                                                       .pColorAttachmentFormats = &color_format};
+    const vk::GraphicsPipelineCreateInfo pipeline_ci{
+        .pNext = &rendering_ci,
+        .stageCount = u32(stages.size()),
+        .pStages = stages.data(),
+        .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &assembly,
+        .pTessellationState = tess ? &tessellation : nullptr,
+        .pViewportState = &viewport,
+        .pRasterizationState = &raster,
+        .pMultisampleState = &multisample,
+        .pColorBlendState = &blending,
+        .pDynamicState = &dynamic,
+        .layout = rig.layout,
+    };
+    const auto [pipeline_result, pipeline] = device.createGraphicsPipeline({}, pipeline_ci);
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = rig.pool, .commandBufferCount = 1}).value.front();
+    CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+    Barrier(cmd, rig.color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eColorAttachmentOptimal, vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone,
+            vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            vk::AccessFlagBits2::eColorAttachmentWrite | vk::AccessFlagBits2::eColorAttachmentRead);
+    // Translucent quads blend over opaque blue; the others start from transparent black (uncovered).
+    const std::array<float, 4> clear = blend ? std::array<float, 4>{0.0f, 0.0f, 1.0f, 1.0f}
+                                             : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
+    const vk::RenderingAttachmentInfo color_attachment{
+        .imageView = rig.color.view,
+        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eClear,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .clearValue = {.color = {.float32 = clear}},
+    };
+    cmd.beginRendering({.renderArea = {{0, 0}, {Gpu::kSize, Gpu::kSize}},
+                        .layerCount = 1,
+                        .colorAttachmentCount = 1,
+                        .pColorAttachments = &color_attachment});
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, rig.layout, 0, rig.set, nullptr);
+    cmd.setViewport(0, vk::Viewport{0, 0, float(Gpu::kSize), float(Gpu::kSize), 0.0f, 1.0f});
+    cmd.setScissor(0, vk::Rect2D{{0, 0}, {Gpu::kSize, Gpu::kSize}});
+    const std::array<s32, 2> push{s32(c.mode), s32(c.clip_mask)};
+    cmd.pushConstants(rig.layout, vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment, 0, 8,
+                      push.data());
+    if (route == QuadRoute::Triangles) {
+        // The renderer's conversion; this device pipeline provokes with the first vertex, as without the extension.
+        namespace Route = Vulkan::QuadListRoute;
+        const Route::Order order = Route::TriangleOrder(c.provoking_last, false);
+        auto* out = static_cast<u32*>(rig.triangle_indices.mapped);
+        const u32 written = c.indexed ? Route::EmitTriangles<u16>(order, rig.indices.mapped, 4, false, 0, out)
+                                      : Route::EmitSequentialTriangles(order, 4, out);
+        CHECK(written == 6);
+        cmd.bindIndexBuffer(rig.triangle_indices.buffer, 0, vk::IndexType::eUint32);
+        cmd.drawIndexed(written, c.indexed ? 2 : 1, 0, c.indexed ? 4 : 0, 0);
+    } else if (c.indexed) {
+        // A vertex offset of one quad and a second instance moved off the target, as guest draws use them.
+        cmd.bindIndexBuffer(rig.indices.buffer, 0, vk::IndexType::eUint16);
+        cmd.drawIndexed(4, 2, 0, 4, 0);
+    } else {
+        cmd.draw(4, 1, 0, 0);
+    }
+    cmd.endRendering();
+    Barrier(cmd, rig.color.image, vk::ImageAspectFlagBits::eColor, vk::ImageLayout::eColorAttachmentOptimal,
+            vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+            vk::AccessFlagBits2::eColorAttachmentWrite, vk::PipelineStageFlagBits2::eCopy,
+            vk::AccessFlagBits2::eTransferRead);
+    cmd.copyImageToBuffer(rig.color.image, vk::ImageLayout::eTransferSrcOptimal, rig.readback.buffer,
+                          vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                              .imageExtent = {Gpu::kSize, Gpu::kSize, 1}});
+    const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                                     .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                     .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    CHECK(cmd.end() == vk::Result::eSuccess);
+    SubmitAndWait(rig, cmd);
+
+    device.freeCommandBuffers(rig.pool, cmd);
+    device.destroyPipeline(pipeline);
+    for (const vk::ShaderModule module : generated) {
+        device.destroyShaderModule(module);
+    }
+    return static_cast<const u8*>(rig.readback.mapped);
+}
+
+bool Near(u8 value, float expected, int tolerance = 3) {
+    return std::abs(int(value) - int(expected * 255.0f + 0.5f)) <= tolerance;
+}
+
+bool SameColor(const u8* p, const std::array<u8, 4>& color) {
+    for (u32 i = 0; i < 4; ++i) {
+        if (std::abs(int(p[i]) - int(color[i])) > 3) {
+            return false;
+        }
+    }
+    return true;
+}
+
+float PixelCenter(u32 coordinate) {
+    return (float(coordinate) + 0.5f) / float(Gpu::kSize);
+}
+
+/// Every pixel of both triangles, the diagonals included, against what the case must produce.
+u32 CountQuadMismatches(QuadRoute route, const QuadCase& c, const u8* pixels) {
+    const auto at = [&](u32 x, u32 y) { return pixels + (y * Gpu::kSize + x) * 4; };
+    const u32 last = Gpu::kSize - 1;
+    u32 mismatches = 0;
+    const auto expect = [&](bool ok) { mismatches += ok ? 0u : 1u; };
+    switch (c.mode) {
+    case kQuadColors: {
+        expect(at(0, 0)[0] > 200 && at(0, 0)[1] < 55 && at(0, 0)[2] < 55);
+        expect(at(last, 0)[0] < 55 && at(last, 0)[1] > 200 && at(last, 0)[2] < 55);
+        expect(at(last, last)[0] < 55 && at(last, last)[1] < 55 && at(last, last)[2] > 200);
+        expect(at(0, last)[0] > 200 && at(0, last)[1] > 200 && at(0, last)[2] > 200);
+        // Interpolated, not one solid color per triangle: no jump between neighbours, and the center
+        // is a blend of corners.
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                for (u32 ch = 0; ch < 3; ++ch) {
+                    if (x + 1 < Gpu::kSize) {
+                        expect(std::abs(int(at(x, y)[ch]) - int(at(x + 1, y)[ch])) <= 16);
+                    }
+                    if (y + 1 < Gpu::kSize) {
+                        expect(std::abs(int(at(x, y)[ch]) - int(at(x, y + 1)[ch])) <= 16);
+                    }
+                }
+            }
+        }
+        const u8* center = at(Gpu::kSize / 2, Gpu::kSize / 2);
+        bool blended = false;
+        for (u32 ch = 0; ch < 3; ++ch) {
+            blended |= center[ch] >= 55 && center[ch] <= 200;
+        }
+        expect(blended);
+        break;
+    }
+    case kQuadAffine:
+    case kQuadPerspective:
+    case kQuadTranslucent:
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                const u8* p = at(x, y);
+                const float s = PixelCenter(x);
+                const float t = PixelCenter(y);
+                const bool kept = !c.clip || (((c.clip_mask & 1) == 0 || x >= 8) &&
+                                              ((c.clip_mask & 2) == 0 || y < 24) &&
+                                              ((c.clip_mask & 4) == 0 || x < 24) &&
+                                              ((c.clip_mask & 8) == 0 || y >= 8));
+                if (!kept) {
+                    expect(p[3] == 0);
+                } else if (c.mode == kQuadAffine) {
+                    expect(Near(p[0], s) && Near(p[1], t) && p[2] <= 3 && p[3] == 255);
+                } else if (c.mode == kQuadPerspective) {
+                    // Left corners at w = 1, right corners at w = 3: perspective-correct u is affine in
+                    // u / w and 1 / w, so both triangles agree whatever the diagonal.
+                    const float u = (s / 3.0f) / ((1.0f - s) + s / 3.0f);
+                    expect(Near(p[0], u) && p[2] <= 3 && p[3] == 255);
+                } else {
+                    expect(Near(p[0], 0.5f * s) && Near(p[1], 0.5f * t) && Near(p[2], 0.5f) && Near(p[3], 0.75f));
+                }
+            }
+        }
+        break;
+    case kQuadTexture:
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                expect(SameColor(at(x, y), kQuadCornerColors[QuadrantCorner(x, y)]));
+            }
+        }
+        break;
+    case kQuadFlat: {
+        // A flat input is one vertex's value over each triangle. The geometry route gives both triangles
+        // the quad's provoking vertex (first or last), as a hardware quad does.
+        std::set<u32> seen;
+        for (u32 y = 0; y < Gpu::kSize; ++y) {
+            for (u32 x = 0; x < Gpu::kSize; ++x) {
+                u32 match = 4;
+                for (u32 corner = 0; corner < 4; ++corner) {
+                    if (SameColor(at(x, y), kQuadCornerColors[corner])) {
+                        match = corner;
+                    }
+                }
+                expect(match < 4);
+                seen.insert(match);
+            }
+        }
+        if (route != QuadRoute::Tessellation) {
+            expect(seen.size() == 1 && *seen.begin() == (c.provoking_last ? 3u : 0u));
+        } else {
+            expect(seen.size() <= 2);
+        }
+        break;
+    }
+    default:
+        expect(false);
+        break;
+    }
+    return mismatches;
+}
+
+/// Quad lists through the renderer's generated stages (DCP-PGWAAY, Issue #84): tessellation patches, the
+/// default, and the opt-in geometry and indexed triangles routes. Real shader paths, checked over both triangles
+/// and the diagonal.
+void TestQuadListInterpolation(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick, bool tessellation,
+                               bool geometry) {
+    QuadRig rig{gpu, pool, timeline, tick};
+    CreateQuadRig(rig);
+    const QuadCase cases[] = {
+        {"four vertex colors", kQuadColors},
+        {"affine attribute", kQuadAffine},
+        {"indexed, vertex offset, two instances", kQuadAffine, false, 0, false, true},
+        {"four-region texture", kQuadTexture},
+        {"translucent over blue", kQuadTranslucent},
+        {"perspective", kQuadPerspective},
+        {"flat, provoking first", kQuadFlat},
+        {"flat, provoking last", kQuadFlat, false, 0, true},
+        {"clip emulation, no planes", kQuadAffine, true, 0},
+        {"clip emulation, x planes (components 0, 2)", kQuadAffine, true, 0b0101},
+        {"clip emulation, y planes (components 1, 3)", kQuadAffine, true, 0b1010},
+        {"clip emulation, all planes", kQuadAffine, true, 0b1111},
+    };
+    for (const QuadRoute route : {QuadRoute::Tessellation, QuadRoute::Geometry, QuadRoute::Triangles}) {
+        const bool tess = route == QuadRoute::Tessellation;
+        const char* name = tess ? "tessellation" : route == QuadRoute::Geometry ? "geometry" : "indexed triangles";
+        if (route != QuadRoute::Triangles && !(tess ? tessellation : geometry)) {
+            std::printf("  quad list %s route: not supported by this device\n", name);
+            continue;
+        }
+        for (const QuadCase& c : cases) {
+            if (tess && c.provoking_last) {
+                continue; // the patch stages have no provoking vertex input
+            }
+            const u32 mismatches = CountQuadMismatches(route, c, DrawQuad(rig, route, c));
+            std::printf("  quad list %s route, %s: %u mismatched checks\n", name, c.name, mismatches);
+            CHECK(mismatches == 0);
+        }
+    }
+    DestroyQuadRig(rig);
+}
+
 /// Push descriptor calls (emulated or native) on one command buffer recorded twice.
 void TestDescriptors(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
     const vk::Device device = gpu.device;
@@ -574,6 +1057,497 @@ void TestDescriptors(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64
     gpu.Destroy(outputs[1]);
 }
 
+bool RequiresInt64(std::span<const u32> spirv) {
+    constexpr u32 OpCapability = 17, CapabilityInt64 = 11;
+    for (std::size_t at = 5; at < spirv.size() && spirv[at] >> 16; at += spirv[at] >> 16) {
+        if ((spirv[at] & 0xffff) == OpCapability && spirv[at + 1] == CapabilityInt64) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The renderer's fault shader and report reader, pass after pass as FaultManager runs them.
+void TestFaultReport(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    constexpr u32 Words = 128, Pages = Words * 32, PageBits = 30; // 30: addresses use both 32-bit halves
+    constexpr u32 ReportBytes = VideoCore::MaxPageFaults * sizeof(u64);
+    constexpr u32 Guard = 0xa5a5a5a5u;
+    CHECK(!RequiresInt64(FAULT_BUFFER_PROCESS_COMP));
+
+    const vk::Device device = gpu.device;
+    std::array<vk::DescriptorSetLayoutBinding, 2> bindings;
+    for (u32 i = 0; i < 2; ++i) {
+        bindings[i] = {.binding = i,
+                       .descriptorType = vk::DescriptorType::eStorageBuffer,
+                       .descriptorCount = 1,
+                       .stageFlags = vk::ShaderStageFlagBits::eCompute};
+    }
+    const vk::DescriptorSetLayout set_layout =
+        device.createDescriptorSetLayout({.bindingCount = 2, .pBindings = bindings.data()}).value;
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout}).value;
+    const vk::ShaderModule module = gpu.Module(FAULT_BUFFER_PROCESS_COMP);
+    const std::array<u32, 2> constants{PageBits, VideoCore::MaxPageFaults};
+    const std::array<vk::SpecializationMapEntry, 2> entries{{{0, 0, 4}, {1, 4, 4}}};
+    const vk::SpecializationInfo specialization{.mapEntryCount = 2,
+                                                .pMapEntries = entries.data(),
+                                                .dataSize = sizeof(constants),
+                                                .pData = constants.data()};
+    const auto [pipeline_result, pipeline] = device.createComputePipeline(
+        {}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute,
+                       .module = module,
+                       .pName = "main",
+                       .pSpecializationInfo = &specialization},
+             .layout = layout});
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    Buffer faults = gpu.MakeBuffer(Words * 4, vk::BufferUsageFlagBits::eStorageBuffer);
+    Buffer report = gpu.MakeBuffer(ReportBytes * 2, vk::BufferUsageFlagBits::eStorageBuffer);
+    const vk::DescriptorPoolSize size{vk::DescriptorType::eStorageBuffer, 2};
+    const vk::DescriptorPool descriptors =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size}).value;
+    const vk::DescriptorSet set =
+        device.allocateDescriptorSets({.descriptorPool = descriptors, .descriptorSetCount = 1, .pSetLayouts = &set_layout})
+            .value.front();
+    const std::array<vk::DescriptorBufferInfo, 2> infos{{{faults.buffer, 0, VK_WHOLE_SIZE}, {report.buffer, 0, ReportBytes}}};
+    std::array<vk::WriteDescriptorSet, 2> writes;
+    for (u32 i = 0; i < 2; ++i) {
+        writes[i] = {.dstSet = set,
+                     .dstBinding = i,
+                     .descriptorCount = 1,
+                     .descriptorType = vk::DescriptorType::eStorageBuffer,
+                     .pBufferInfo = &infos[i]};
+    }
+    device.updateDescriptorSets(writes, {});
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+
+    auto* words = static_cast<u32*>(faults.mapped);
+    auto* bytes = static_cast<u8*>(report.mapped);
+    std::set<u64> reported;
+    u32 duplicates = 0;
+    const auto pass = [&] {
+        std::memset(bytes, 0, ReportBytes);
+        std::memset(bytes + ReportBytes, int(Guard & 0xff), ReportBytes);
+        CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, layout, 0, set, {});
+        cmd.dispatch(Words / 64, 1, 1);
+        const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                                         .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+        CHECK(cmd.end() == vk::Result::eSuccess);
+        ++tick;
+        const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                            .pSignalSemaphoreValues = &tick};
+        const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                    .commandBufferCount = 1,
+                                    .pCommandBuffers = &cmd,
+                                    .signalSemaphoreCount = 1,
+                                    .pSignalSemaphores = &timeline};
+        CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+        CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+        CHECK(*reinterpret_cast<const u32*>(bytes + ReportBytes) == Guard);
+        CHECK(*reinterpret_cast<const u32*>(bytes + ReportBytes * 2 - 4) == Guard);
+        return VideoCore::ReadFaultReport(reinterpret_cast<const std::uint64_t*>(bytes),
+                                          [&](u64 address) { duplicates += !reported.insert(address).second; });
+    };
+    const auto request = [&](u32 count) {
+        reported.clear();
+        for (u32 i = 0; i < count; ++i) {
+            const u32 page = Pages - 1 - i;
+            words[page / 32] |= 1u << (page % 32);
+        }
+    };
+    const auto pending = [&] {
+        u32 bits = 0;
+        for (u32 i = 0; i < Words; ++i) bits += std::popcount(words[i]);
+        return bits;
+    };
+    const auto all_reported = [&](u32 count) {
+        bool ok = reported.size() == count;
+        for (u32 i = 0; i < count; ++i) ok &= reported.contains(u64(Pages - 1 - i) << PageBits);
+        return ok;
+    };
+
+    CHECK(pass() == 0 && reported.empty() && pending() == 0);
+
+    request(VideoCore::MaxReportedFaults);
+    CHECK(pass() == VideoCore::MaxReportedFaults && all_reported(VideoCore::MaxReportedFaults) && pending() == 0);
+
+    constexpr u32 Excess = 3000;
+    request(Excess);
+    CHECK(pass() > VideoCore::MaxReportedFaults);
+    CHECK(reported.size() == VideoCore::MaxReportedFaults && pending() == Excess - VideoCore::MaxReportedFaults);
+    CHECK(pass() > VideoCore::MaxReportedFaults && pending() == Excess - 2 * VideoCore::MaxReportedFaults);
+    CHECK(pass() == Excess - 2 * VideoCore::MaxReportedFaults);
+    CHECK(all_reported(Excess) && pending() == 0 && duplicates == 0);
+    CHECK(pass() == 0);
+
+    device.freeCommandBuffers(pool, cmd);
+    device.destroyDescriptorPool(descriptors);
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(module);
+    device.destroyPipelineLayout(layout);
+    device.destroyDescriptorSetLayout(set_layout);
+    gpu.Destroy(faults);
+    gpu.Destroy(report);
+}
+
+/// A compute shader around the recompiler's own get_bda_pointer: result[i] = get_bda_pointer(address[i]).
+std::vector<u32> BdaPointerShader(u32 page_shift) {
+    using Sirit::Id;
+    Sirit::Module module{0x00010300};
+    module.AddCapability(spv::Capability::Shader);
+    module.AddCapability(spv::Capability::Int64);
+    module.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+    const Id void_type = module.TypeVoid();
+    const Id u1 = module.TypeBool();
+    const Id u32_type = module.TypeUInt(32);
+    const Id u64_type = module.TypeUInt(64);
+    const Id uvec3 = module.TypeVector(u32_type, 3);
+    const auto block = [&](Id element, u32 stride, u32 binding) {
+        const Id array = module.TypeRuntimeArray(element);
+        module.Decorate(array, spv::Decoration::ArrayStride, stride);
+        const Id type = module.TypeStruct(array);
+        module.Decorate(type, spv::Decoration::Block);
+        module.MemberDecorate(type, 0, spv::Decoration::Offset, 0U);
+        const Id variable = module.AddGlobalVariable(
+            module.TypePointer(spv::StorageClass::StorageBuffer, type), spv::StorageClass::StorageBuffer);
+        module.Decorate(variable, spv::Decoration::DescriptorSet, 0U);
+        module.Decorate(variable, spv::Decoration::Binding, binding);
+        return variable;
+    };
+    const Id addresses = block(u64_type, 8, 0);
+    const Id u64_block_pointer = module.TypePointer(spv::StorageClass::StorageBuffer, u64_type);
+    const Id u32_block_pointer = module.TypePointer(spv::StorageClass::StorageBuffer, u32_type);
+    const Id fault_bits = block(u32_type, 4, 2);
+    const Id invocation = module.AddGlobalVariable(
+        module.TypePointer(spv::StorageClass::Input, uvec3), spv::StorageClass::Input);
+    module.Decorate(invocation, spv::Decoration::BuiltIn, spv::BuiltIn::GlobalInvocationId);
+
+    const Id function = Shader::Backend::SPIRV::DefineBdaPointerFunction(
+        module, {.u1 = u1,
+                 .u32_type = u32_type,
+                 .u64_type = u64_type,
+                 .page_table = addresses,
+                 .page_table_element = u64_block_pointer,
+                 .fault_bits = fault_bits,
+                 .fault_bits_element = u32_block_pointer,
+                 .page_shift = page_shift});
+
+    const Id entry = module.OpFunction(void_type, spv::FunctionControlMask::MaskNone,
+                                      module.TypeFunction(void_type));
+    module.AddLabel();
+    const Id id = module.OpCompositeExtract(u32_type, module.OpLoad(uvec3, invocation), 0U);
+    // The table and the queries share one buffer: entries [0, pages), then queries, then results.
+    const u32 pages = 1u << (Shader::GuestAddressBits - page_shift);
+    const Id zero = module.Constant(u32_type, 0U);
+    const auto element = [&](u32 first) {
+        return module.OpAccessChain(u64_block_pointer, addresses, zero,
+                                    module.OpIAdd(u32_type, id, module.Constant(u32_type, first)));
+    };
+    const Id query = module.OpLoad(u64_type, element(pages));
+    module.OpStore(element(pages + kBdaQueries),
+                   module.OpFunctionCall(u64_type, function, query));
+    module.OpReturn();
+    module.OpFunctionEnd();
+    module.AddEntryPoint(spv::ExecutionModel::GLCompute, entry, "main", invocation);
+    module.AddExecutionMode(entry, spv::ExecutionMode::LocalSize, 64U, 1U, 1U);
+    return module.Assemble();
+}
+
+void TestBdaPointer(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    constexpr u32 PageShift = 22;
+    constexpr u32 Pages = 1u << (Shader::GuestAddressBits - PageShift);
+    constexpr u32 FaultBytes = Pages / 8;
+    constexpr u64 PageSize = u64{1} << PageShift, Limit = u64{1} << Shader::GuestAddressBits;
+    constexpr u32 SharedPage = 5000, ResidentPage = 6000, TaggedPage = 7000;
+    constexpr u64 ResidentAddress = 0x1234500000ull;
+
+    const std::vector<u32> code = BdaPointerShader(PageShift);
+    u32 atomics = 0;
+    for (std::size_t at = 5; at < code.size() && code[at] >> 16; at += code[at] >> 16) {
+        atomics += (code[at] & 0xffff) == 241; // OpAtomicOr
+    }
+    CHECK(atomics == 1);
+
+    const vk::Device device = gpu.device;
+    const std::array<vk::DescriptorSetLayoutBinding, 2> bindings{{
+        {0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+        {2, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute}}};
+    const vk::DescriptorSetLayout set_layout =
+        device.createDescriptorSetLayout({.bindingCount = 2, .pBindings = bindings.data()}).value;
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout}).value;
+    const vk::ShaderModule module = gpu.Module(code);
+    const auto [pipeline_result, pipeline] = device.createComputePipeline(
+        {}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+             .layout = layout});
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    Buffer table = gpu.MakeBuffer((Pages + 2 * kBdaQueries) * sizeof(u64), vk::BufferUsageFlagBits::eStorageBuffer);
+    // Twice the size: the second half catches a bit written past the last page.
+    Buffer faults = gpu.MakeBuffer(FaultBytes * 2, vk::BufferUsageFlagBits::eStorageBuffer);
+    auto* entries = static_cast<u64*>(table.mapped);
+    u64* queries = entries + Pages;
+    u64* results = queries + kBdaQueries;
+    auto* words = static_cast<u32*>(faults.mapped);
+    entries[ResidentPage] = ResidentAddress;
+
+    // 1024 pages that share words 32 to a word, 1024 requests for one page, then the edges.
+    std::vector<u32> expected(FaultBytes / 4);
+    const auto mark = [&](u32 page) { expected[page / 32] |= 1u << (page % 32); };
+    for (u32 i = 0; i < kBdaQueries; ++i) {
+        queries[i] = Limit + i * PageSize; // rejected: outside the address space
+    }
+    for (u32 i = 0; i < 1024; ++i) {
+        queries[i] = i * PageSize + 4;
+        mark(i);
+        queries[1024 + i] = SharedPage * PageSize;
+    }
+    mark(SharedPage);
+    const std::array<u64, 7> edges{Limit - 4,
+                                   Limit,
+                                   (u64{1} << 41) + 3 * PageSize,
+                                   u64{1} << 47,
+                                   ~u64{0},
+                                   (u64{0xffff} << Shader::GuestPointerBits) | (TaggedPage * PageSize),
+                                   ResidentPage * PageSize + 0x1234};
+    for (u32 i = 0; i < edges.size(); ++i) {
+        queries[2048 + i] = edges[i];
+    }
+    mark(Pages - 1);
+    mark(TaggedPage);
+
+    const vk::DescriptorPoolSize size{vk::DescriptorType::eStorageBuffer, 2};
+    const vk::DescriptorPool descriptors =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size}).value;
+    const vk::DescriptorSet set =
+        device.allocateDescriptorSets({.descriptorPool = descriptors, .descriptorSetCount = 1, .pSetLayouts = &set_layout})
+            .value.front();
+    const std::array<vk::DescriptorBufferInfo, 2> infos{{{table.buffer, 0, VK_WHOLE_SIZE}, {faults.buffer, 0, FaultBytes}}};
+    const std::array<vk::WriteDescriptorSet, 2> writes{{
+        {.dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &infos[0]},
+        {.dstSet = set, .dstBinding = 2, .descriptorCount = 1,
+         .descriptorType = vk::DescriptorType::eStorageBuffer, .pBufferInfo = &infos[1]}}};
+    device.updateDescriptorSets(writes, {});
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+
+    for (u32 round = 0; round < 4; ++round) {
+        std::memset(words, 0, FaultBytes * 2);
+        std::memset(results, 0xff, kBdaQueries * sizeof(u64));
+        CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, layout, 0, set, {});
+        cmd.dispatch(kBdaQueries / 64, 1, 1);
+        const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                                         .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                                         .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                         .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+        CHECK(cmd.end() == vk::Result::eSuccess);
+        ++tick;
+        const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1,
+                                                            .pSignalSemaphoreValues = &tick};
+        const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                    .commandBufferCount = 1,
+                                    .pCommandBuffers = &cmd,
+                                    .signalSemaphoreCount = 1,
+                                    .pSignalSemaphores = &timeline};
+        CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+        const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+        CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+
+        CHECK(std::memcmp(words, expected.data(), FaultBytes) == 0);
+        u32 past_the_end = 0;
+        for (u32 i = FaultBytes / 4; i < FaultBytes / 2; ++i) past_the_end |= words[i];
+        CHECK(past_the_end == 0);
+        u32 non_null = 0;
+        for (u32 i = 0; i < kBdaQueries; ++i) non_null += results[i] != 0;
+        CHECK(non_null == 1 && results[2048 + edges.size() - 1] == ResidentAddress + 0x1234);
+    }
+
+    device.freeCommandBuffers(pool, cmd);
+    device.destroyDescriptorPool(descriptors);
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(module);
+    device.destroyPipelineLayout(layout);
+    device.destroyDescriptorSetLayout(set_layout);
+    gpu.Destroy(table);
+    gpu.Destroy(faults);
+}
+
+constexpr u32 kNanResults = 6;
+
+/// A compute shader around the recompiler's NaN-safe float helpers: for each (a, b, c) it stores min(a, b),
+/// max(a, b), min3, max3, med3 and the DX10 clamp of a.
+std::vector<u32> NanSafeShader(u32 cases) {
+    using Sirit::Id;
+    namespace NanSafe = Shader::Backend::SPIRV::NanSafe;
+    Sirit::Module module{0x00010300};
+    module.AddCapability(spv::Capability::Shader);
+    module.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+    const Id void_type = module.TypeVoid();
+    const Id u1 = module.TypeBool();
+    const Id u32_type = module.TypeUInt(32);
+    const Id f32 = module.TypeFloat(32);
+    const Id uvec3 = module.TypeVector(u32_type, 3);
+    const Id array = module.TypeRuntimeArray(f32);
+    module.Decorate(array, spv::Decoration::ArrayStride, 4U);
+    const Id block = module.TypeStruct(array);
+    module.Decorate(block, spv::Decoration::Block);
+    module.MemberDecorate(block, 0, spv::Decoration::Offset, 0U);
+    const Id values = module.AddGlobalVariable(module.TypePointer(spv::StorageClass::StorageBuffer, block),
+                                               spv::StorageClass::StorageBuffer);
+    module.Decorate(values, spv::Decoration::DescriptorSet, 0U);
+    module.Decorate(values, spv::Decoration::Binding, 0U);
+    const Id element_pointer = module.TypePointer(spv::StorageClass::StorageBuffer, f32);
+    const Id invocation =
+        module.AddGlobalVariable(module.TypePointer(spv::StorageClass::Input, uvec3), spv::StorageClass::Input);
+    module.Decorate(invocation, spv::Decoration::BuiltIn, spv::BuiltIn::GlobalInvocationId);
+
+    const Id entry =
+        module.OpFunction(void_type, spv::FunctionControlMask::MaskNone, module.TypeFunction(void_type));
+    module.AddLabel();
+    const Id id = module.OpCompositeExtract(u32_type, module.OpLoad(uvec3, invocation), 0U);
+    const Id zero_index = module.Constant(u32_type, 0U);
+    const auto element = [&](Id index) { return module.OpAccessChain(element_pointer, values, zero_index, index); };
+    const auto at = [&](u32 base, u32 stride, u32 offset) {
+        return module.OpIAdd(u32_type, module.Constant(u32_type, base + offset),
+                             module.OpIMul(u32_type, id, module.Constant(u32_type, stride)));
+    };
+    const Id a = module.OpLoad(f32, element(at(0, 3, 0)));
+    const Id b = module.OpLoad(f32, element(at(0, 3, 1)));
+    const Id c = module.OpLoad(f32, element(at(0, 3, 2)));
+    const Id zero = module.Constant(f32, 0.0f);
+    const Id one = module.Constant(f32, 1.0f);
+    const std::array<Id, kNanResults> results{
+        NanSafe::Min(module, f32, a, b),          NanSafe::Max(module, f32, a, b),
+        NanSafe::Min3(module, f32, a, b, c),      NanSafe::Max3(module, f32, a, b, c),
+        NanSafe::Med3(module, f32, u1, a, b, c),  NanSafe::Saturate(module, f32, zero, one, a)};
+    for (u32 i = 0; i < kNanResults; ++i) {
+        module.OpStore(element(at(cases * 3, kNanResults, i)), results[i]);
+    }
+    module.OpReturn();
+    module.OpFunctionEnd();
+    module.AddEntryPoint(spv::ExecutionModel::GLCompute, entry, "main", invocation);
+    module.AddExecutionMode(entry, spv::ExecutionMode::LocalSize, 1U, 1U, 1U);
+    return module.Assemble();
+}
+
+/// GCN V_MIN/MAX(3)_F32 return the operand that is not NaN; V_MED3_F32 is V_MIN3_F32 when any input is NaN;
+/// the DX10 clamp turns NaN into 0.
+std::array<float, kNanResults> GcnNanReference(float a, float b, float c) {
+    const auto min = [](float x, float y) { return std::isnan(x) ? y : std::isnan(y) ? x : std::fmin(x, y); };
+    const auto max = [](float x, float y) { return std::isnan(x) ? y : std::isnan(y) ? x : std::fmax(x, y); };
+    const float min3 = min(a, min(b, c));
+    const bool any_nan = std::isnan(a) || std::isnan(b) || std::isnan(c);
+    const float med3 = any_nan ? min3 : std::fmax(std::fmin(a, b), std::fmin(std::fmax(a, b), c));
+    const float saturate = std::isnan(a) ? 0.0f : std::fmin(std::fmax(a, 0.0f), 1.0f);
+    return {min(a, b), max(a, b), min3, max(a, max(b, c)), med3, saturate};
+}
+
+/// The NaN-safe helpers the recompiler emits for float min, max, min3, max3, med3 and the clamp modifier.
+void TestNanSafeFloatOps(Gpu& gpu, vk::CommandPool pool, vk::Semaphore timeline, u64& tick) {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::vector<std::array<float, 3>> cases{
+        {1.0f, 2.0f, 3.0f},   {3.0f, 1.0f, 2.0f},  {2.0f, 3.0f, 1.0f},   {-4.0f, 0.5f, 0.25f},
+        {nan, 2.0f, 3.0f},    {2.0f, nan, 3.0f},   {2.0f, 3.0f, nan},    {nan, 3.0f, 2.0f},
+        {nan, nan, 3.0f},     {nan, 3.0f, nan},    {3.0f, nan, nan},     {nan, nan, nan},
+        {-nan, 1.0f, 2.0f},   {inf, -inf, 0.0f},   {-inf, 5.0f, inf},    {nan, inf, -inf},
+        {-0.0f, 0.0f, 1.0f},  {0.0f, -0.0f, -1.0f}, {1.5f, 0.0f, 0.0f},  {-0.5f, 0.0f, 0.0f},
+        {inf, 0.0f, 0.0f},    {-inf, 0.0f, 0.0f},  {0.25f, nan, nan},    {1.0f, 1.0f, 1.0f},
+    };
+    const u32 count = u32(cases.size());
+    const vk::Device device = gpu.device;
+    const vk::DescriptorSetLayoutBinding binding{0, vk::DescriptorType::eStorageBuffer, 1,
+                                                 vk::ShaderStageFlagBits::eCompute};
+    const vk::DescriptorSetLayout set_layout =
+        device.createDescriptorSetLayout({.bindingCount = 1, .pBindings = &binding}).value;
+    const vk::PipelineLayout layout =
+        device.createPipelineLayout({.setLayoutCount = 1, .pSetLayouts = &set_layout}).value;
+    const vk::ShaderModule module = gpu.Module(NanSafeShader(count));
+    const auto [pipeline_result, pipeline] = device.createComputePipeline(
+        {}, {.stage = {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
+             .layout = layout});
+    CHECK(pipeline_result == vk::Result::eSuccess);
+
+    Buffer values = gpu.MakeBuffer(count * (3 + kNanResults) * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
+    auto* data = static_cast<float*>(values.mapped);
+    for (u32 i = 0; i < count; ++i) {
+        std::memcpy(data + i * 3, cases[i].data(), sizeof(cases[i]));
+    }
+    float* results = data + count * 3;
+    std::fill(results, results + count * kNanResults, 12345.0f);
+
+    const vk::DescriptorPoolSize size{vk::DescriptorType::eStorageBuffer, 1};
+    const vk::DescriptorPool descriptors =
+        device.createDescriptorPool({.maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &size}).value;
+    const vk::DescriptorSet set =
+        device.allocateDescriptorSets({.descriptorPool = descriptors, .descriptorSetCount = 1, .pSetLayouts = &set_layout})
+            .value.front();
+    const vk::DescriptorBufferInfo info{values.buffer, 0, VK_WHOLE_SIZE};
+    device.updateDescriptorSets(vk::WriteDescriptorSet{.dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+                                                       .descriptorType = vk::DescriptorType::eStorageBuffer,
+                                                       .pBufferInfo = &info},
+                                {});
+    const vk::CommandBuffer cmd =
+        device.allocateCommandBuffers({.commandPool = pool, .commandBufferCount = 1}).value.front();
+    CHECK(cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline);
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, layout, 0, set, {});
+    cmd.dispatch(count, 1, 1);
+    const vk::MemoryBarrier2 to_host{.srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+                                     .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+                                     .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                                     .dstAccessMask = vk::AccessFlagBits2::eHostRead};
+    cmd.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &to_host});
+    CHECK(cmd.end() == vk::Result::eSuccess);
+    ++tick;
+    const vk::TimelineSemaphoreSubmitInfo timeline_info{.signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &tick};
+    const vk::SubmitInfo submit{.pNext = &timeline_info,
+                                .commandBufferCount = 1,
+                                .pCommandBuffers = &cmd,
+                                .signalSemaphoreCount = 1,
+                                .pSignalSemaphores = &timeline};
+    CHECK(gpu.queue.submit(submit) == vk::Result::eSuccess);
+    const vk::SemaphoreWaitInfo wait{.semaphoreCount = 1, .pSemaphores = &timeline, .pValues = &tick};
+    CHECK(device.waitSemaphores(wait, 5'000'000'000ull) == vk::Result::eSuccess);
+
+    // The sign of a zero result is not compared: SPIR-V leaves it open without SignedZeroInfNanPreserve.
+    static constexpr const char* kOps[kNanResults] = {"min", "max", "min3", "max3", "med3", "clamp"};
+    u32 mismatches = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const auto expected = GcnNanReference(cases[i][0], cases[i][1], cases[i][2]);
+        for (u32 op = 0; op < kNanResults; ++op) {
+            const float got = results[i * kNanResults + op];
+            const bool same = std::isnan(expected[op]) ? std::isnan(got) : got == expected[op];
+            if (!same) {
+                ++mismatches;
+                std::printf("  NaN-safe %s(%g, %g, %g): got %g, GCN gives %g\n", kOps[op], cases[i][0], cases[i][1],
+                            cases[i][2], got, expected[op]);
+            }
+        }
+    }
+    std::printf("  NaN-safe float min/max/min3/max3/med3/clamp: %u case(s), %u mismatch(es)\n", count, mismatches);
+    CHECK(mismatches == 0);
+
+    device.freeCommandBuffers(pool, cmd);
+    device.destroyDescriptorPool(descriptors);
+    device.destroyPipeline(pipeline);
+    device.destroyShaderModule(module);
+    device.destroyPipelineLayout(layout);
+    device.destroyDescriptorSetLayout(set_layout);
+    gpu.Destroy(values);
+}
+
 void TestBufferRequirements(Gpu& gpu) {
     const vk::BufferCreateInfo info{.size = 1 << 20,
                                     .usage = vk::BufferUsageFlagBits::eStorageBuffer |
@@ -597,6 +1571,8 @@ bool CreateDevice(vk::PhysicalDevice physical, const Decision& decision, u32 fam
     const vk::DeviceQueueCreateInfo queue{.queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
     vk::PhysicalDeviceFeatures2 base{};
     base.features.tessellationShader = physical.getFeatures().tessellationShader;
+    base.features.geometryShader = physical.getFeatures().geometryShader;
+    base.features.shaderInt64 = physical.getFeatures().shaderInt64;
     vk::PhysicalDeviceVulkan12Features v12{.separateDepthStencilLayouts = true, .timelineSemaphore = true};
     vk::PhysicalDeviceTimelineSemaphoreFeatures timeline{.timelineSemaphore = true};
     vk::PhysicalDeviceSeparateDepthStencilLayoutsFeatures layouts{.separateDepthStencilLayouts = true};
@@ -741,7 +1717,16 @@ Outcome Run(const Scenario& scenario, vk::detail::DynamicLoader& loader) {
                 } else {
                     std::printf("  rect and quad lists: no tessellation shaders on this device\n");
                 }
+                TestQuadListInterpolation(gpu, pool, timeline, tick, chosen.getFeatures().tessellationShader,
+                                          chosen.getFeatures().geometryShader);
                 TestDescriptors(gpu, pool, timeline, tick);
+                TestFaultReport(gpu, pool, timeline, tick);
+                if (chosen.getFeatures().shaderInt64) {
+                    TestBdaPointer(gpu, pool, timeline, tick);
+                } else {
+                    std::printf("  guest pointer lookup: no shaderInt64 on this device\n");
+                }
+                TestNanSafeFloatOps(gpu, pool, timeline, tick);
                 TestBufferRequirements(gpu);
                 CHECK(device.waitIdle() == vk::Result::eSuccess);
                 device.destroyCommandPool(pool);

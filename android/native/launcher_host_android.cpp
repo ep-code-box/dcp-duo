@@ -7,6 +7,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <android/native_window_jni.h>
+#include <sys/system_properties.h>
 #include <jni.h>
 #include <pthread.h>
 #include <time.h>
@@ -33,8 +34,11 @@
 #include "device_reports.h"
 #include "game_import.h"
 #include "game_process.h"
+#include "game_storage.h"
 #include "imgui_impl_opengl3.h"
+#include "log_scrubber.h"
 #include "trg/platform.h"
+#include "vulkan_driver.h"
 
 // launcher.cpp maps SDL key events for the Controls page's keyboard rows, which Android does not show.
 ImGuiKey ImGui_ImplSDL3_KeyEventToImGuiKey(SDL_Keycode, SDL_Scancode) {
@@ -43,13 +47,10 @@ ImGuiKey ImGui_ImplSDL3_KeyEventToImGuiKey(SDL_Keycode, SDL_Scancode) {
 
 namespace {
 
-constexpr float kDesignWidth = 1280.0f; // the desktop launcher's default window, scaled up to fill the screen
-constexpr float kDesignHeight = 720.0f;
-constexpr float kMobileBoost = 1.38f;
-constexpr float kMinLogicalWidth = 900.0f;
-constexpr float kMinLogicalHeight = 520.0f;
-// On a tablet the fitted scale outgrows Android's own text size; this keeps it near it.
-constexpr float kMostDensityScale = 1.15f;
+constexpr float kPhoneWidthDp = 411.0f; // until the activity reports the density
+// The system's font size, bounded to what the launcher's rows hold.
+constexpr float kLeastFontScale = 0.85f;
+constexpr float kMostFontScale = 1.3f;
 constexpr float kKeyboardMargin = 12.0f;
 
 struct Input {
@@ -77,9 +78,18 @@ struct Shared {
     int android_action = 0; // dcp::AndroidAction, taken by the activity's poll
     dcp::AndroidPick pick;
     std::deque<std::string> links; // trg::OpenUrl, taken by the activity's poll
+    std::deque<std::string> driver_commands; // dcp::SendDriverCommand, taken by the activity's poll
+    dcp::DriverAnswer driver_answer;
     bool cancel_pick = false;
+    std::string folder_copy;     // CopyAndroidFolder's root, taken by the activity's poll
+    bool folder_copy_asked = false;
+    std::string volumes;         // the activity's listing
+    uint64_t volumes_serial = 0;
+    bool refresh_volumes = false;
+    bool busy = false;
     int keyboard_covers = 0;
     float density = 0.0f;
+    float font_scale = 1.0f;
     std::deque<Input> input;
 };
 Shared g;
@@ -118,15 +128,12 @@ double Seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// A phone is held close: the fitted scale grows by kMobileBoost, but never past the smallest layout the pages are built
-// for. Only the whole surface counts: the system keyboard overlaps it and never changes the scale.
+// One ImGui unit is one dp, so the launcher's sizes are Android's own in either orientation. The system keyboard
+// overlaps the surface and never changes the scale.
 float Scale() {
+    if (gl.density > 0.0f) return gl.density;
     if (gl.width <= 0 || gl.height <= 0) return 1.0f;
-    const float fitted = std::min(gl.width / kDesignWidth, gl.height / kDesignHeight);
-    const float largest = std::min(gl.width / kMinLogicalWidth, gl.height / kMinLogicalHeight);
-    float scale = std::max(fitted, std::min(fitted * kMobileBoost, largest));
-    if (gl.density > 0.0f) scale = std::max(fitted, std::min(scale, gl.density * kMostDensityScale));
-    return scale < 1.0f ? 1.0f : scale;
+    return std::max(1.0f, std::min(gl.width, gl.height) / kPhoneWidthDp);
 }
 
 void KeepImeData(ImGuiContext*, ImGuiViewport*, ImGuiPlatformImeData* data) {
@@ -291,6 +298,66 @@ void CancelAndroidPick() {
     g.cancel_pick = true;
 }
 
+void CopyAndroidFolder(const std::string& root) {
+    std::scoped_lock lock(g.lock);
+    g.folder_copy = root;
+    g.folder_copy_asked = true;
+    if (!root.empty()) g.cancel_pick = false;
+}
+
+std::string AndroidVolumes(uint64_t* serial) {
+    std::scoped_lock lock(g.lock);
+    if (serial) *serial = g.volumes_serial;
+    return g.volumes;
+}
+
+void RefreshAndroidVolumes() {
+    std::scoped_lock lock(g.lock);
+    g.refresh_volumes = true;
+}
+
+void SetAndroidBusy(bool busy) {
+    std::scoped_lock lock(g.lock);
+    g.busy = busy;
+}
+
+void SendDriverCommand(const std::string& command) {
+    std::scoped_lock lock(g.lock);
+    if (g.driver_commands.size() < 16) g.driver_commands.push_back(command);
+}
+
+DriverAnswer TakeDriverAnswer() {
+    std::scoped_lock lock(g.lock);
+    DriverAnswer answer = std::move(g.driver_answer);
+    g.driver_answer = DriverAnswer{};
+    return answer;
+}
+
+AndroidDriverFacts AndroidDriverPolicyFacts() {
+    dcp_driver_device device{};
+    dcp_vulkan_driver_device(&device);
+    char next[1024] = "";
+    dcp_vulkan_driver_identity(next, sizeof(next));
+    AndroidDriverFacts facts;
+    facts.api_level = device.api_level;
+    facts.kgsl = device.kgsl != 0;
+    facts.chip_id = device.chip_id;
+    facts.mali = device.mali != 0;
+    facts.drm_render_node = device.drm_render_node != 0;
+    facts.hooks_ready = device.hooks_ready != 0;
+    facts.page_size = static_cast<int>(device.page_size);
+    facts.gpu_vendor_id = device.gpu_vendor_id;
+    facts.gpu_device_id = device.gpu_device_id;
+    facts.gpu_name = device.gpu_name;
+    facts.next = next;
+    // The launcher's own context is current on this thread and comes from the system's OpenGL ES driver.
+    if (const GLubyte* renderer = glGetString(GL_RENDERER)) facts.gl_renderer = reinterpret_cast<const char*>(renderer);
+    char release[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.build.version.release", release);
+    facts.android_release = release;
+    return facts;
+}
+
 float AndroidDisplayDensity() {
     std::scoped_lock lock(g.lock);
     return g.density;
@@ -359,11 +426,14 @@ bool LauncherHost::WaitForFrame() {
 void LauncherHost::BeginFrame() {
     ImGuiIO& io = ImGui::GetIO();
     int covers = 0;
+    float font_scale = 1.0f;
     {
         std::scoped_lock lock(g.lock);
         covers = g.keyboard_covers;
         gl.density = g.density;
+        font_scale = g.font_scale;
     }
+    ImGui::GetStyle().FontScaleMain = std::clamp(font_scale, kLeastFontScale, kMostFontScale);
     const float scale = Scale();
     gl.pan = KeyboardPan(covers, scale);
     io.DisplaySize = ImVec2(gl.width / scale, gl.height / scale);
@@ -458,14 +528,23 @@ JNIEXPORT jint JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLaunc
     setenv("DCP_ANDROID_BASE_PATH", (base_path + "/").c_str(), 1);
     setenv(dcp::kGameLockVariable, (game_path + "/user/.game-running").c_str(), 1);
 
+    namespace storage = dcp::android::storage;
+    std::vector<storage::Volume> volumes;
+    {
+        std::scoped_lock lock(g.lock);
+        volumes = storage::ParseVolumes(g.volumes);
+    }
+    const storage::Location location =
+        storage::Refresh(game_path, volumes, [](const std::string& line) { dcp_log("%s", line.c_str()); });
     DcpActiveGame active{};
-    const bool installed = dcp_game_active_info(game_path.c_str(), &active) == 0;
+    const bool installed = location.available() && dcp_game_active_info(game_path.c_str(), &active) == 0;
+    const dcp::GameRoots roots = storage::RootsFor(location);
     const std::string user_dir = game_path + "/user";
     const std::string settings = user_dir + "/dcp.ini";
     const std::string logs = game_path + "/../logs";
-    // Without a prepared build the paths only name the roots (game_import.h) the Play page installs into.
-    const std::string app0 = installed ? active.app0 : game_path + "/" DCP_GAME_PREPARED_DIR "/none";
-    const std::string image_dir = installed ? active.image_dir : game_path + "/" DCP_GAME_IMAGE_DIR "/none";
+    // Without a prepared build the paths only name the Game Storage roots the Play page installs into.
+    const std::string app0 = installed ? active.app0 : (roots.prepared / "none").string();
+    const std::string image_dir = installed ? active.image_dir : (roots.image / "none").string();
     DcpLauncherConfig config{};
     config.app0 = app0.c_str();
     config.image_dir = image_dir.c_str();
@@ -603,6 +682,31 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLa
     return env->NewStringUTF(link.c_str());
 }
 
+// A command of the GPU Driver section (dcp::SendDriverCommand), once; null when none.
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherTakeDriverCommand(JNIEnv* env,
+                                                                                                    jclass) {
+    std::string command;
+    {
+        std::scoped_lock lock(g.lock);
+        if (g.driver_commands.empty()) return nullptr;
+        command = std::move(g.driver_commands.front());
+        g.driver_commands.pop_front();
+    }
+    return env->NewStringUTF(command.c_str());
+}
+
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherDriverResult(JNIEnv* env, jclass,
+                                                                                               jboolean ok,
+                                                                                               jstring message,
+                                                                                               jstring catalog) {
+    std::scoped_lock lock(g.lock);
+    g.driver_answer.ready = true;
+    g.driver_answer.ok = ok == JNI_TRUE;
+    g.driver_answer.message = String(env, message);
+    const std::string text = String(env, catalog);
+    if (!text.empty()) g.driver_answer.catalog = text;
+}
+
 // The picker's answer (dcp::AndroidPick): a package's descriptor, which the launcher then owns, or a folder's copy.
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickPackage(JNIEnv*, jclass, jint fd) {
     std::scoped_lock lock(g.lock);
@@ -638,6 +742,60 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLaunc
     g.pick.detail = String(env, detail);
 }
 
+// A listed folder waiting for the Install Game confirmation: its param.sfo, unpacked size and largest file.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickFolderScanned(JNIEnv* env, jclass,
+                                                                                                     jbyteArray sfo,
+                                                                                                     jlong payload,
+                                                                                                     jlong largest) {
+    std::string bytes;
+    if (sfo) {
+        const jsize size = env->GetArrayLength(sfo);
+        if (size > 0 && size <= (1 << 20)) {
+            bytes.resize(static_cast<size_t>(size));
+            env->GetByteArrayRegion(sfo, 0, size, reinterpret_cast<jbyte*>(bytes.data()));
+        }
+    }
+    std::scoped_lock lock(g.lock);
+    g.pick = dcp::AndroidPick{};
+    g.pick.state = dcp::AndroidPick::State::kFolderScanned;
+    g.pick.sfo = std::move(bytes);
+    g.pick.payload = static_cast<uint64_t>(std::max<jlong>(payload, 0));
+    g.pick.largest = static_cast<uint64_t>(std::max<jlong>(largest, 0));
+}
+
+// The volumes the activity listed (StorageVolumes.java), sent at start and whenever storage is mounted or removed.
+JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherVolumes(JNIEnv* env, jclass,
+                                                                                           jstring text) {
+    std::string listing = String(env, text);
+    std::scoped_lock lock(g.lock);
+    if (listing == g.volumes && g.volumes_serial) return;
+    g.volumes = std::move(listing);
+    ++g.volumes_serial;
+}
+
+// The launcher's next request to the activity's storage code, once: "volumes", "copy\t<root>" or "forget"; null
+// when none.
+JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherTakeStorageRequest(JNIEnv* env,
+                                                                                                     jclass) {
+    std::string request;
+    {
+        std::scoped_lock lock(g.lock);
+        if (g.folder_copy_asked) {
+            g.folder_copy_asked = false;
+            request = g.folder_copy.empty() ? std::string("forget") : "copy\t" + g.folder_copy;
+        } else if (g.refresh_volumes) {
+            g.refresh_volumes = false;
+            request = "volumes";
+        }
+    }
+    return request.empty() ? nullptr : env->NewStringUTF(request.c_str());
+}
+
+JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherBusy(JNIEnv*, jclass) {
+    std::scoped_lock lock(g.lock);
+    return g.running && g.busy ? JNI_TRUE : JNI_FALSE;
+}
+
 // True once after the launcher's Cancel during a folder copy.
 JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherPickCancelRequested(JNIEnv*, jclass) {
     std::scoped_lock lock(g.lock);
@@ -647,11 +805,13 @@ JNIEXPORT jboolean JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeL
 }
 
 JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeLauncherLayout(JNIEnv*, jclass, jint keyboard_covers,
-                                                                                          jfloat density) {
+                                                                                          jfloat density,
+                                                                                          jfloat font_scale) {
     {
         std::scoped_lock lock(g.lock);
         g.keyboard_covers = std::max(0, static_cast<int>(keyboard_covers));
         g.density = density > 0.0f && density < 16.0f ? density : 0.0f;
+        g.font_scale = font_scale > 0.0f && font_scale < 8.0f ? font_scale : 1.0f;
     }
     g.changed.notify_all();
 }
@@ -674,6 +834,25 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeSendD
     if (game_path.empty()) return;
     dcp::device_reports::StartDelivery(std::filesystem::path(game_path).parent_path(), game_path + "/user/dcp.ini",
                                        game_path + "/user");
+}
+
+JNIEXPORT jbyteArray JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeScrubLog(JNIEnv* env, jclass, jbyteArray lines,
+                                                                                          jstring game_dir) {
+    // An exception must not cross the C ABI; nullptr makes the caller copy nothing.
+    try {
+        const char* game = env->GetStringUTFChars(game_dir, nullptr);
+        const std::filesystem::path game_path(game ? game : "");
+        if (game) env->ReleaseStringUTFChars(game_dir, game);
+        std::string text(static_cast<size_t>(env->GetArrayLength(lines)), '\0');
+        env->GetByteArrayRegion(lines, 0, static_cast<jsize>(text.size()), reinterpret_cast<jbyte*>(text.data()));
+        const std::string clean = dcp::ScrubText(
+            text, dcp::GatherPrivateFacts({game_path, game_path.parent_path()}, game_path / "user"));
+        jbyteArray out = env->NewByteArray(static_cast<jsize>(clean.size()));
+        if (out) env->SetByteArrayRegion(out, 0, static_cast<jsize>(clean.size()), reinterpret_cast<const jbyte*>(clean.data()));
+        return out;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 } // extern "C"

@@ -58,8 +58,28 @@ cp "$AB"/src/hook/libhook_impl.so "$AB"/src/hook/libmain_hook.so "$A/adrenotools
 cp "$AS/LICENSE" "$A/notices/adrenotools/libadrenotools-LICENSE"
 cp "$AS/lib/linkernsbypass/LICENSE" "$A/notices/adrenotools/linkernsbypass-LICENSE"
 
-step "Turnip ($TURNIP)"
-[[ -f $TURNIP/turnip/turnip-driver.txt ]] || { echo "no Turnip assets in $TURNIP" >&2; exit 1; }
+step "GPU driver: Duo Turnip in place of the bundled Turnip ($TURNIP)"
+# Upstream bundles drivers from android/drivers/*.txt (assets/drivers/<id>/driver.txt + package). The Duo's Adreno 722
+# draws vertical stripes with upstream's Turnip 26.3.1, so the Automatic choice (id "turnip") carries the Duo build.
+PKG=$(ls "$TURNIP"/turnip/*.zip 2>/dev/null | head -1)
+[[ -f $PKG ]] || { echo "no Duo Turnip zip in $TURNIP/turnip" >&2; exit 1; }
+DRV=$A/driver-assets/drivers/turnip
+rm -rf "$A/driver-assets"; mkdir -p "$DRV"
+cp "$PKG" "$DRV/"
+python3 - "$root/android/drivers/turnip.txt" "$PKG" "$DRV/driver.txt" <<'PY'
+import hashlib, os, sys, zipfile
+src, pkg, out = sys.argv[1:4]
+lib = zipfile.ZipFile(pkg).read('vulkan.turnip.so')
+values = {'name': 'Turnip Duo (Mesa)', 'version': '26.99.99-duo51', 'package': os.path.basename(pkg),
+          'url': 'local', 'sha256': hashlib.sha256(open(pkg, 'rb').read()).hexdigest(),
+          'library-sha256': hashlib.sha256(lib).hexdigest()}
+lines = ['# Duo build: Mesa Turnip 26.99.99 for the Adreno 722 (tools/build-android.sh), in place of upstream turnip.txt.']
+for line in open(src).read().splitlines():
+    key = line.split(None, 1)[0] if line.strip() and not line.startswith('#') else None
+    if key in values: line = f'{key:<15} {values[key]}'
+    if not line.startswith('#'): lines.append(line)
+open(out, 'w').write('\n'.join(lines) + '\n')
+PY
 
 step "Dashboard pictures ($DASH_UI)"
 D=$A/dash-assets/dashboard
@@ -121,7 +141,7 @@ fi
   -Pdcp.fexSourceDir="$A/fex" -Pdcp.fexBuildDir="$A/fex-out" -Pdcp.fexCommit=$FEX_COMMIT -Pdcp.fexFingerprint=macos \
   -Pdcp.gpuHeaders="$H" -Pdcp.glslang="$(command -v glslang)" -Pdcp.opensslDir="$O" \
   -Pdcp.adrenotoolsSourceDir="$AS" -Pdcp.adrenotoolsBuildDir="$AB" -Pdcp.adrenotoolsHooks="$A/adrenotools/jni" \
-  -Pdcp.turnipAssets="$TURNIP" -Pdcp.dashAssets="$A/dash-assets" -Pdcp.buildFingerprint="$fp"
+  -Pdcp.driverAssets="$A/driver-assets" -Pdcp.dashAssets="$A/dash-assets" -Pdcp.buildFingerprint="$fp"
 lc=$(tr '[:upper:]' '[:lower:]' <<<"$cfg")
 mkdir -p "$A/apk"
 cp "$A/gradle/app/outputs/apk/$lc/app-$lc.apk" "$A/apk/dcp-android-$lc.apk"

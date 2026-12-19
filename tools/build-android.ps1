@@ -19,6 +19,7 @@
   fetched at the pinned release and built once per ABI into build\android\openssl by tools\build-openssl-android.sh in an MSYS2 login shell; a build installs whichever
   of its packages (shell utilities, perl, make) is missing with MSYS2's pacman.
   Each run writes one log, build\logs\build\build_NNN.log, shared with tools\build.ps1's numbering.
+  Nothing reaches a device: for a test on one, run tools\build-android-device.ps1.
 .PARAMETER Configuration
   Debug: application ID io.github.dragonscrownpropc.dev, signed with the SDK's local debug keystore, never published.
   Release: application ID io.github.dragonscrownpropc. It is signed only when the four dcpRelease* Gradle properties
@@ -35,18 +36,24 @@
 .PARAMETER Gpu
   arm64-v8a only: builds the desktop video core (gpu\) for Android and links it into libdcp_android.so. Fetches the
   pinned sources of gpu\deps.txt and stages header-only dependencies and glslang from the MSYS2 CLANG64 toolchain.
-  Also builds libadrenotools and bundles the Turnip driver of android\turnip-driver.txt, downloaded once into cache\deps
-  and verified against its pinned SHA-256.
+  Also builds libadrenotools and bundles the Vulkan drivers of android\drivers\*.txt, downloaded once into cache\deps
+  and verified against their pinned SHA-256.
 .PARAMETER Clean
   Deletes the selected ABI's Gradle and CMake output first (the FEX checkout and build are kept).
 .PARAMETER Check
   Only reports the prerequisites.
+.PARAMETER RequireSigned
+  arm64-v8a Release only: fails before compiling unless the four signing properties are set, the keystore exists and
+  its certificate is the pinned one, and fails afterwards unless apksigner verifies that certificate on the APK.
+.PARAMETER NoDist
+  Leaves dist\ untouched: no public APK is written or removed.
 .EXAMPLE
   .\tools\build-android.ps1 -Check
   .\tools\build-android.ps1
   .\tools\build-android.ps1 -Fex
   .\tools\build-android.ps1 -Fex -Gpu
   .\tools\build-android.ps1 -Abi x86_64
+  .\tools\build-android.ps1 -Configuration Release -Fex -Gpu -RequireSigned -NoDist
 #>
 [CmdletBinding()]
 param(
@@ -55,17 +62,29 @@ param(
     [switch]$Fex,
     [switch]$Gpu,
     [switch]$Clean,
-    [switch]$Check
+    [switch]$Check,
+    [switch]$RequireSigned,
+    [switch]$NoDist
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_android_package.ps1')
+. (Join-Path $PSScriptRoot '_android_signing.ps1')
 
-function Get-GradleProperty([string]$Name) {
-    $line = Get-Content -LiteralPath (Join-Path $script:RepoRoot 'android\gradle.properties') |
-        Where-Object { $_ -match "^\s*$([regex]::Escape($Name))\s*=" } | Select-Object -First 1
-    if (-not $line) { Stop-Tool "android\gradle.properties has no $Name" }
-    return ($line -split '=', 2)[1].Trim()
+$showVerbose = [bool]($PSBoundParameters.ContainsKey('Verbose') -and $PSBoundParameters['Verbose'])
+$VerbosePreference = 'SilentlyContinue'
+# sdkmanager's license prompts need the console, which a captured build does not have.
+$sdk = Get-AndroidSdk
+$licensePrompt = $sdk -and -not [Console]::IsInputRedirected -and -not (Test-Path -LiteralPath (Join-Path $sdk 'licenses\android-sdk-license'))
+if (-not ($env:DCP_VALIDATION_CHILD -or $env:CI -or $showVerbose -or $Check -or $licensePrompt)) {
+    . (Join-Path $PSScriptRoot '_validation.ps1')
+    . (Join-Path $PSScriptRoot '_validation_project.ps1')
+    exit (Invoke-CompactAndroidBuild $PSCommandPath $PSBoundParameters)
+}
+if (-not ($env:DCP_BUILD_GUARD -or $Check)) { Invoke-GuardedBuild $PSCommandPath $PSBoundParameters; exit $LASTEXITCODE }
+
+if ($RequireSigned -and ($Configuration -ne 'Release' -or $Abi -ne 'arm64-v8a')) {
+    Stop-Tool '-RequireSigned applies to -Configuration Release, arm64-v8a'
 }
 
 $NdkVersion = Get-GradleProperty 'dcp.ndkVersion'
@@ -73,7 +92,7 @@ $CmakeVersion = Get-GradleProperty 'dcp.cmakeVersion'
 $Platform = "android-$(Get-GradleProperty 'dcp.compileSdk')"
 $BuildTools = Get-GradleProperty 'dcp.buildToolsVersion'
 $GradleVersion = '8.9'
-$FexCommit = 'f2b679f6028ce1c38875233aecfcf5d3f8ebecec'
+$FexCommit = $script:FexCommit
 $FexSubmodules = @('External/fmt', 'External/xxhash', 'External/range-v3', 'External/unordered_dense', 'External/rpmalloc',
     'External/jemalloc_glibc', 'External/vixl', 'External/zydis', 'Source/Common/cpp-optparse')
 $FexApi = 30
@@ -126,30 +145,6 @@ function Get-SdkPackages([string]$Sdk) {
         @{ Name = "platform $Platform"; Package = "platforms;$Platform"; Path = (Join-Path $Sdk "platforms\$Platform") },
         @{ Name = "build-tools $BuildTools"; Package = "build-tools;$BuildTools"; Path = (Join-Path $Sdk "build-tools\$BuildTools") },
         @{ Name = 'platform-tools (adb)'; Package = 'platform-tools'; Path = (Join-Path $Sdk 'platform-tools\adb.exe') })
-}
-
-function Get-JavaMajor([string]$Java) {
-    $ErrorActionPreference = 'Continue'
-    $text = (& $Java -version 2>&1 | Out-String)
-    if ($text -match 'version "(\d+)') { return [int]$Matches[1] }
-    return 0
-}
-
-function Get-Java {
-    $candidates = @()
-    if ($env:JAVA_HOME) { $candidates += (Join-Path $env:JAVA_HOME 'bin\java.exe') }
-    $onPath = Get-Command java -ErrorAction SilentlyContinue
-    if ($onPath) { $candidates += $onPath.Source }
-    foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
-        foreach ($pattern in @('Microsoft\jdk-*', 'Eclipse Adoptium\jdk-*', 'Java\jdk-*', 'Android\Android Studio\jbr')) {
-            $candidates += @(Get-ChildItem -Path (Join-Path $root $pattern) -Directory -ErrorAction SilentlyContinue |
-                Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'bin\java.exe' })
-        }
-    }
-    foreach ($java in $candidates) {
-        if ((Test-Path -LiteralPath $java) -and (Get-JavaMajor $java) -ge 17) { return $java }
-    }
-    return $null
 }
 
 function Get-Gradle {
@@ -276,7 +271,11 @@ function Sync-GpuNotices([string]$ToolchainLicenses, [string]$Destination) {
         'fmt-LICENSE'            = Join-Path $ToolchainLicenses 'fmt\LICENSE'
         'robin-map-LICENSE'      = Join-Path $ToolchainLicenses 'robin-map\LICENSE'
         'xxHash-LICENSE'         = Join-Path $ToolchainLicenses 'xxhash\LICENSE'
-        'VMA-LICENSE'            = Join-Path $ToolchainLicenses 'VulkanMemoryAllocator\LICENSE'
+        # MSYS2 has shipped this license under both package folder names.
+        'VMA-LICENSE'            = $(
+            $old = Join-Path $ToolchainLicenses 'VulkanMemoryAllocator\LICENSE'
+            if (Test-Path -LiteralPath $old) { $old } else { Join-Path $ToolchainLicenses 'vulkan-memory-allocator\LICENSE.txt' }
+        )
         'Vulkan-Headers-LICENSE' = Join-Path $ToolchainLicenses 'vulkan-headers\LICENSE'
         'SDL3-LICENSE.txt'       = Join-Path $ToolchainLicenses 'SDL3\LICENSE.txt'
     }
@@ -348,7 +347,8 @@ function Test-FexToolchain([string]$Ndk, [switch]$HeadersOnly) {
             $probes += @{ Name = 'FEXCore headers'; Source = $headerProbe; Args = @('-fsyntax-only') + $include }
         } elseif ($HeadersOnly) { return $true }
         foreach ($probe in $probes) {
-            $objectArgs = if ($probe.Args -contains '-c') { @('-o', (Join-Path $tmp 'probe.o')) } else { @() }
+            $objectArgs = @()
+            if ($probe.Args -contains '-c') { $objectArgs = @('-o', (Join-Path $tmp 'probe.o')) }
             $run = Invoke-BoundedProcess $clang (@($common) + @($probe.Args) + @($objectArgs) + @($probe.Source)) $FexProbeTimeoutSeconds
             $output = @($run.Lines)
             if ($run.TimedOut) {
@@ -413,6 +413,11 @@ if ($missing.Count) {
     $missing | ForEach-Object { Write-Host "  $_" }
     exit 1
 }
+if ($RequireSigned) {
+    $signing = Test-ReleaseSigning $root $java
+    if ($signing.Error) { Stop-Tool $signing.Error }
+    Write-Ok "release signing: configured ($($signing.Sources)); the keystore holds the pinned certificate"
+}
 if ($Check) {
     if ($Fex -and -not $sdkMissing.Count -and -not (Test-FexNdk)) { exit 1 }
     if ($sdkMissing.Count) {
@@ -456,7 +461,8 @@ if ($Fex) {
     $patches = @(Get-ChildItem -LiteralPath (Join-Path $root 'android\fex\patches') -Filter 'fex-*.patch' | Sort-Object Name)
     $stamps = @($patches | ForEach-Object { "$($_.Name) $(Get-FileSha256 $_.FullName)" })
     $marker = Join-Path $fexRoot 'patches.applied'
-    $applied = if (Test-Path -LiteralPath $marker) { @(Get-Content -LiteralPath $marker | Where-Object { $_.Trim() }) } else { @() }
+    $applied = @()
+    if (Test-Path -LiteralPath $marker) { $applied = @(Get-Content -LiteralPath $marker | Where-Object { $_.Trim() }) }
     if ($applied.Count -gt $stamps.Count) { Stop-Tool 'build\android\fex holds more patches than android\fex\patches; delete build\android\fex to refetch' }
     for ($i = 0; $i -lt $applied.Count; $i++) {
         if ($applied[$i].Trim() -ne $stamps[$i]) { Stop-Tool "$($patches[$i].Name) differs from the copy applied to build\android\fex; delete build\android\fex to refetch" }
@@ -521,15 +527,8 @@ if ($Fex) {
         foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $notices "$name-$($file.Name)") -Force }
     }
     # SoftFloat-3e ships no license file in the FEX checkout; its terms are the header comment of each source file.
-    $softFloat = Join-Path $fexSrc 'External\SoftFloat-3e'
-    $headers = [System.Collections.Generic.List[string]]::new()
-    foreach ($file in Get-ChildItem -LiteralPath $softFloat -Recurse -File -Include '*.c', '*.h' | Sort-Object FullName) {
-        $match = [regex]::Match([IO.File]::ReadAllText($file.FullName), '(?s)/\*=+\r?\n.*?=+\*/')
-        if (-not $match.Success) { Stop-Tool "SoftFloat-3e: $($file.Name) has no license header; check its terms before distributing" }
-        $text = $match.Value -replace '\r', ''
-        if (-not $headers.Contains($text)) { $headers.Add($text) }
-    }
-    if (-not $headers.Count) { Stop-Tool 'SoftFloat-3e: no source files found to take the license from' }
+    try { $headers = @(Get-SourceLicenseHeaders (Join-Path $fexSrc 'External\SoftFloat-3e')) }
+    catch { Stop-Tool "SoftFloat-3e: $($_.Exception.Message)" }
     $softFloatNotice = "SoftFloat-3e (John R. Hauser, The Regents of the University of California), as in the FEX checkout.`n" +
         "The checkout has no separate license file; the distinct license headers of its source files follow verbatim.`n`n" +
         ($headers -join "`n`n") + "`n"
@@ -553,8 +552,8 @@ if ($Gpu) {
     $gradleProps += @("-Pdcp.gpuHeaders=$(ConvertTo-ToolPath $gpuHeaders)", "-Pdcp.glslang=$(ConvertTo-ToolPath $glslang)")
 }
 
-# libadrenotools loads a Turnip driver without root, as in the Android ports that use it; static C++ runtime,
-# because its hooks load in a linker namespace that cannot see the APK's libc++_shared.so.
+# libadrenotools loads a bundled or imported Vulkan driver without root, as in the Android ports that use it; static
+# C++ runtime, because its hooks load in a linker namespace that cannot see the APK's libc++_shared.so.
 if ($withAdrenotools) {
     New-Item -ItemType Directory -Force -Path $adrenotoolsRoot | Out-Null
     Write-Step "libadrenotools $($AdrenotoolsCommit.Substring(0, 7))"
@@ -597,34 +596,41 @@ if ($withAdrenotools) {
 }
 
 if ($withAdrenotools) {
-    $turnipDescriptor = Join-Path $root 'android\turnip-driver.txt'
-    $turnip = Read-TurnipPin $turnipDescriptor
-    Write-Step "Turnip driver (Mesa $($turnip.version), release $($turnip.tag))"
-    $turnipCache = Join-Path $root "cache\deps\turnip\$($turnip.version)"
-    New-Item -ItemType Directory -Force -Path $turnipCache | Out-Null
-    try { $turnipArchive = Get-PinnedDownload $turnip.url $turnip.sha256 (Join-Path $turnipCache $turnip.package) "Turnip $($turnip.version)" }
-    catch { Stop-Tool $_.Exception.Message }
-    $turnipError = Test-TurnipPackage $turnipArchive $turnip
-    if ($turnipError) { Stop-Tool $turnipError }
-    $turnipVerify = Join-Path $androidOut 'turnip-verify'
-    Remove-AndroidOutput $turnipVerify
-    New-Item -ItemType Directory -Force -Path $turnipVerify | Out-Null
-    $turnipLibrary = Join-Path $turnipVerify $turnip.library
+    try { $driverPins = Read-DriverCatalog (Join-Path $root 'android\drivers') } catch { Stop-Tool $_.Exception.Message }
+    $readelf = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe'
+    $driverAssets = Join-Path $androidOut 'driver-assets'
+    $driverVerify = Join-Path $androidOut 'driver-verify'
+    Remove-AndroidOutput $driverAssets
+    Remove-AndroidOutput $driverVerify
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead($turnipArchive)
-    try { [IO.File]::WriteAllBytes($turnipLibrary, (Read-ZipEntryBytes $zip $turnip.library)) } finally { $zip.Dispose() }
-    $turnipNeeded = @(& (Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-readelf.exe') -d $turnipLibrary |
-        ForEach-Object { if ($_ -match '\(NEEDED\)\s+Shared library: \[(.+)\]') { $Matches[1] } })
-    $unexpected = @($turnipNeeded | Where-Object { $turnip.Needs -notcontains $_ })
-    if (-not $turnipNeeded.Count -or $unexpected.Count) { Stop-Tool "$($turnip.library) has unexpected dependencies: $($unexpected -join ', ')" }
-    $turnipAssets = Join-Path $androidOut 'turnip-assets'
-    Remove-AndroidOutput $turnipAssets
-    $turnipStage = Join-Path $turnipAssets 'turnip'
-    New-Item -ItemType Directory -Force -Path $turnipStage | Out-Null
-    Copy-Item -LiteralPath $turnipDescriptor -Destination (Join-Path $turnipStage 'turnip-driver.txt')
-    Copy-Item -LiteralPath $turnipArchive -Destination (Join-Path $turnipStage $turnip.package)
-    Write-Ok "$($turnip.package): SHA-256 verified, AArch64, 16 KiB-aligned (Android API $($turnip['min-api']) or newer)"
-    $gradleProps += "-Pdcp.turnipAssets=$(ConvertTo-ToolPath $turnipAssets)"
+    foreach ($pin in $driverPins) {
+        Write-Step "GPU driver $($pin.id): $($pin.name) $($pin.version) (release $($pin.tag))"
+        $cache = Join-Path $root "cache\deps\drivers\$($pin.id)\$($pin.version)"
+        New-Item -ItemType Directory -Force -Path $cache | Out-Null
+        try { $archive = Get-PinnedDownload $pin.url $pin.sha256 (Join-Path $cache $pin.package) "$($pin.name) $($pin.version)" }
+        catch { Stop-Tool $_.Exception.Message }
+        $driverError = Test-DriverPackage $archive $pin
+        if ($driverError) { Stop-Tool "$($pin.name): $driverError" }
+        $verify = Join-Path $driverVerify $pin.id
+        New-Item -ItemType Directory -Force -Path $verify | Out-Null
+        $library = Join-Path $verify $pin.library
+        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+        try { $libraryBytes = Read-ZipEntryBytes $zip $pin.library } finally { $zip.Dispose() }
+        [IO.File]::WriteAllBytes($library, $libraryBytes)
+        $needed = @(& $readelf -d $library | ForEach-Object { if ($_ -match '\(NEEDED\)\s+Shared library: \[(.+)\]') { $Matches[1] } })
+        $versions = @(& $readelf -V $library | ForEach-Object { if ($_ -match 'Name: (LIBC(_[A-Z])?)\b') { $Matches[1] } } | Sort-Object -Unique)
+        $driverError = Test-DriverLibrary $pin $needed $versions (Get-AndroidNoteApi $libraryBytes)
+        if ($driverError) { Stop-Tool "$($pin.name): $driverError" }
+        $stage = Join-Path $driverAssets "drivers\$($pin.id)"
+        New-Item -ItemType Directory -Force -Path $stage | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root "android\drivers\$($pin.id).txt") -Destination (Join-Path $stage 'driver.txt')
+        Copy-Item -LiteralPath $archive -Destination (Join-Path $stage $pin.package)
+        if (-not (Test-Path -LiteralPath (Join-Path $root "android\licenses\drivers\$($pin.license)") -PathType Leaf)) {
+            Stop-Tool "$($pin.name): android\licenses\drivers\$($pin.license) is missing"
+        }
+        Write-Ok "$($pin.package): SHA-256 verified, AArch64, $($pin['page-size'])-byte pages, Android API $($pin['min-api']) or newer ($($pin.gpus))"
+    }
+    $gradleProps += "-Pdcp.driverAssets=$(ConvertTo-ToolPath $driverAssets)"
 }
 
 Write-Step 'Pinned sources (android\deps.txt)'
@@ -723,6 +729,7 @@ $built = Join-Path $gradleApkDir "app-$variant.apk"
 $releaseSigned = $Configuration -eq 'Release' -and (Test-Path -LiteralPath $built -PathType Leaf)
 if ($Configuration -eq 'Release' -and -not $releaseSigned) { $built = Join-Path $gradleApkDir "app-$variant-unsigned.apk" }
 if (-not (Test-Path -LiteralPath $built)) { Stop-Tool "Gradle reported success but $built is missing" }
+if ($RequireSigned -and -not $releaseSigned) { Stop-Tool 'Gradle produced an unsigned release APK although -RequireSigned was given' }
 $apkName = if ($Configuration -eq 'Debug') { "$apkBase-debug" } elseif ($releaseSigned) { "$apkBase-release" } else { "$apkBase-release-unsigned" }
 $finalApk = Join-Path $apkDir "$apkName.apk"
 $apk = Join-Path $apkDir "$apkName-unverified.apk"
@@ -766,6 +773,11 @@ if ($Configuration -eq 'Debug' -or $releaseSigned) {
     Write-Host $signerOutput
     if ($signerExit -ne 0) { Stop-Tool 'apksigner verify failed' }
 }
+if ($RequireSigned) {
+    $signatureError = Get-ReleaseSignatureError $signerExit $signerOutput (Read-ReleaseCertificatePin (Join-Path $root 'android\release-certificate.txt'))
+    if ($signatureError) { Stop-Tool $signatureError }
+    Write-Ok 'signed by the pinned release certificate'
+}
 if ($Configuration -eq 'Debug') {
     Write-Ok 'signed with the local debug keystore (development package, never published)'
 } elseif ($releaseSigned) {
@@ -801,7 +813,8 @@ Write-Ok "dependencies: $($needed -join ', ')"
 $nativeBytes = [IO.File]::ReadAllBytes($nativeLib)
 $nativeText = [Text.Encoding]::ASCII.GetString($nativeBytes)
 if ($Fex -and $Abi -eq 'arm64-v8a') {
-    if (-not $nativeText.Contains('FEXCore JIT (ARM64)') -or -not $nativeText.Contains($FexCommit)) { Stop-Tool 'libdcp_android.so was built without the FEXCore backend, or not from the pinned commit' }
+    $fexError = Test-FexCorePackage $nativeBytes
+    if ($fexError) { Stop-Tool $fexError }
     Write-Ok "FEXCore backend integrated (FEX $($FexCommit.Substring(0, 7)))"
 } elseif ($Abi -eq 'x86_64') {
     if (-not $nativeText.Contains('native x86-64')) { Stop-Tool 'libdcp_android.so lacks the native x86-64 guest CPU backend' }
@@ -819,15 +832,19 @@ if ($Gpu) { Write-Ok 'video core linked into libdcp_android.so (capability ident
 $adrenotoolsError = Test-AdrenotoolsPackage -NativeBytes $nativeBytes -Entries $entryNames -Abi $Abi -Expected $withAdrenotools
 if ($adrenotoolsError) { Stop-Tool $adrenotoolsError }
 if ($withAdrenotools) { Write-Ok "libadrenotools $($AdrenotoolsCommit.Substring(0, 7)) linked; hooks packaged" }
-$packagedTurnip = ''
+$packagedDrivers = @{}
 if ($withAdrenotools) {
     $zip = [IO.Compression.ZipFile]::OpenRead($apk)
-    try { $bytes = Read-ZipEntryBytes $zip "assets/turnip/$($turnip.package)" } finally { $zip.Dispose() }
-    if ($bytes) { $packagedTurnip = Get-BytesSha256 $bytes }
+    try {
+        foreach ($pin in $driverPins) {
+            $bytes = Read-ZipEntryBytes $zip "assets/drivers/$($pin.id)/$($pin.package)"
+            if ($bytes) { $packagedDrivers[$pin.id] = Get-BytesSha256 $bytes }
+        }
+    } finally { $zip.Dispose() }
 }
-$turnipError = Test-TurnipAssets -Entries $entryNames -PackageSha256 $packagedTurnip -Pin $(if ($withAdrenotools) { $turnip }) -Expected $withAdrenotools
-if ($turnipError) { Stop-Tool $turnipError }
-if ($withAdrenotools) { Write-Ok "Turnip $($turnip.version) bundled (pinned SHA-256)" }
+$driverError = Test-DriverAssets -Entries $entryNames -PackageSha256 $packagedDrivers -Pins $(if ($withAdrenotools) { $driverPins } else { @() }) -Expected $withAdrenotools
+if ($driverError) { Stop-Tool $driverError }
+if ($withAdrenotools) { Write-Ok "GPU drivers bundled (pinned SHA-256): $(@($driverPins | ForEach-Object { "$($_.name) $($_.version)" }) -join ', ')" }
 $requiredNotices = @('assets/licenses/PROJECT-LICENSE.txt', 'assets/licenses/THIRD_PARTY_NOTICES.md',
     'assets/licenses/freetype/FTL.TXT', 'assets/licenses/openssl/LICENSE.txt', 'assets/licenses/fonts/LICENSE-NotoSans.txt')
 if ($Gpu) { $requiredNotices += @('assets/licenses/gpu/shadPS4-LICENSE', 'assets/licenses/gpu/imgui-LICENSE.txt', 'assets/licenses/gpu/DejaVu-LICENSE.txt', 'assets/licenses/libpng/LICENSE') }
@@ -867,33 +884,32 @@ Write-Ok "validated APK: $apk"
 Write-Ok "build fingerprint: $BuildFingerprint"
 Write-Ok "APK SHA-256: $apkSha256"
 
-if ($Configuration -eq 'Release') {
+if ($Configuration -eq 'Release' -and $NoDist) {
+    Write-Ok 'dist left untouched (-NoDist)'
+} elseif ($Configuration -eq 'Release') {
     Write-Step 'Public release APK'
     $dist = Join-Path $root 'dist'
     $publicName = "DragonsCrownProPC-v$portVersion-android-arm64.apk"
     $publicApk = Join-Path $dist $publicName
-    $publicSha = "$publicApk.sha256"
-    foreach ($stale in @($publicApk, $publicSha)) {
-        if (-not (Test-Path -LiteralPath $stale -PathType Leaf)) { continue }
-        if (-not (Test-RemovableOutput $stale $dist)) { Stop-Tool "refusing to remove $stale" }
-        Remove-Item -LiteralPath $stale -Force
-    }
     $pin = Read-ReleaseCertificatePin (Join-Path $root 'android\release-certificate.txt')
     $publicError = Get-PublicApkError $Configuration $Abi ([bool]$Fex) ([bool]$Gpu) $signerExit $signerOutput $pin
     if ($publicError) {
-        Write-Warn "no public APK: $publicError"
+        Write-Warn "no public APK: $publicError (earlier files in dist are kept)"
     } else {
-        New-Item -ItemType Directory -Force -Path $dist | Out-Null
-        Copy-Item -LiteralPath $apk -Destination $publicApk -Force
-        if ((Get-FileSha256 $publicApk) -ne $apkSha256) { Stop-Tool "the copy of the APK in dist differs from the validated APK" }
-        [IO.File]::WriteAllText($publicSha, "$apkSha256  $publicName`n", [Text.UTF8Encoding]::new($false))
+        $publishError = Publish-PublicApk $apk $apkSha256 $publicApk
+        if ($publishError) { Stop-Tool $publishError }
         Write-Ok "public APK (nothing was published): $publicApk"
         Write-Ok "SHA-256: $apkSha256 ($publicName.sha256)"
     }
 }
 
 Write-Host ''
-Write-Host "Install and watch the log (application ID $applicationId; device or emulator connected over ADB):"
-Write-Host "  adb install -r `"$apk`""
-Write-Host '  adb logcat -s DCP:V AndroidRuntime:E DEBUG:V libc:F'
+if ($Abi -eq 'arm64-v8a') {
+    Write-Host 'To test on your device (builds the signed release APK and copies it there):'
+    Write-Host '  .\tools\build-android-device.ps1'
+} else {
+    Write-Host "Install and watch the log (application ID $applicationId; emulator connected over ADB):"
+    Write-Host "  adb install -r `"$apk`""
+    Write-Host '  adb logcat -s DCP:V AndroidRuntime:E DEBUG:V libc:F'
+}
 Stop-BuildLog 0
