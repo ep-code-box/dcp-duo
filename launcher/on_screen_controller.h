@@ -27,7 +27,13 @@ inline std::filesystem::path OnScreenControllerFile(const std::filesystem::path&
     return user_dir.parent_path().parent_path() / "touch" / "controls.properties";
 }
 
-inline bool OnScreenControllerOn(const trg::SettingsStore& touch) { return touch.Get("mode") != "off"; }
+inline bool OnScreenControllerOn(const trg::SettingsStore& touch) {
+#ifdef DCP_DASH
+    return touch.Get("mode") == "on";  // Duo: its own buttons; the on-screen controller only when chosen
+#else
+    return touch.Get("mode") != "off";
+#endif
+}
 
 inline bool SettingsButtonOn(const trg::SettingsStore& touch) { return touch.Get("settings_button") != "off"; }
 

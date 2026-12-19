@@ -61,7 +61,8 @@ final class TouchSettings {
             s.values.clear();
         }
         String mode = s.values.getProperty("mode");
-        s.onScreenController = !"off".equals(mode);
+        // dcp Duo: the handheld has its own buttons, so the on-screen controller is shown only when chosen.
+        s.onScreenController = "on".equals(mode);
         s.upgradedFromAuto = "auto".equals(mode);
         s.settingsButton = !"off".equals(s.values.getProperty("settings_button"));
         s.opacity = range(s.number("opacity", DEFAULT_OPACITY), MIN_OPACITY, MAX_OPACITY);

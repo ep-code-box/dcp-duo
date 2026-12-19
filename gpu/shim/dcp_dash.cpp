@@ -21,6 +21,7 @@
 #include "dcp_dash_viewport.h"
 #include "../../src/dungeon_objects.h"
 #include "../../src/dungeon_assist.h"
+#include "../../src/dcp_touchscreen.h"
 #include "ai_cooking.h"
 #include "runtime_cheats.h"
 #include "runtime_online_overlay.h"
@@ -586,6 +587,43 @@ void RuneSection() {
     if (!shown) ImGui::TextWrapped("현재 룬으로 완성할 수 있는 룬 마법이 없습니다.");
 }
 
+// The bottom screen as the top picture, PS Vita style: the same touch path as touching the game itself, so the hand
+// cursor lands where the finger is on this 16:9 panel and a quick tap clicks.
+void TouchpadTab() {
+    SectionTitle("터치패드", "위 화면과 같은 자리를 누르는 것처럼 씁니다. 톡 치면 클릭합니다.");
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    float w = avail.x, h = w * 9.0f / 16.0f;
+    if (h > avail.y - 8) { h = avail.y - 8; w = h * 16.0f / 9.0f; }
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail.x - w) / 2);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("touchpad", ImVec2(w, h));
+    const bool active = ImGui::IsItemActive();
+    static bool was_active = false;
+    constexpr uint64_t kFinger = 0xD0A5;
+    const ImVec2 m = ImGui::GetIO().MousePos;
+    const float fx = std::fmin(1.0f, std::fmax(0.0f, (m.x - pos.x) / w));
+    const float fy = std::fmin(1.0f, std::fmax(0.0f, (m.y - pos.y) / h));
+    const uint64_t now = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    const DcpTouchArea area{0, 0, 1, 1};
+    DcpTouchscreen* screen = dcp_touchscreen_global();
+    if (active && !was_active) dcp_touchscreen_down(screen, kFinger, area, fx, fy, now);
+    else if (active) dcp_touchscreen_motion(screen, kFinger, area, fx, fy);
+    else if (was_active) dcp_touchscreen_up(screen, kFinger, area, fx, fy, now);
+    was_active = active;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 end(pos.x + w, pos.y + h);
+    dl->AddRectFilled(pos, end, IM_COL32(18, 12, 8, active ? 235 : 200), 24.0f);
+    dl->AddRect(pos, end, kGold, 24.0f, ImDrawFlags_None, 3.0f);
+    if (active) {
+        dl->AddCircleFilled(m, 30, IM_COL32(224, 186, 112, 110));
+    } else {
+        const char* hint = "위 화면의 같은 자리를 누르는 것처럼";
+        const ImVec2 t = ImGui::CalcTextSize(hint);
+        dl->AddText(ImVec2(pos.x + (w - t.x) / 2, pos.y + (h - t.y) / 2), IM_COL32(176, 160, 133, 200), hint);
+    }
+}
+
 void MenuTab() {
     using DcpOverlay::DashMenu;
     const auto current = DcpOverlay::CurrentDashMenu();
@@ -985,11 +1023,12 @@ extern "C" void dcp_dash_frame(int width, int height, int down, float x, float y
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse;
     ImGui::Begin("navigation", nullptr, flags);
-    static const char* labels[] = {"던전", "요리", "온라인", "설명서"};
-    static const int tabs[] = {0, 1, 4, 2};
+    static const char* labels[] = {"던전", "요리", "온라인", "설명서", "터치패드"};
+    static const int tabs[] = {0, 1, 4, 2, 5};
+    constexpr int count = 5;
     const float item_gap = 12;
-    const float item_width = (layout.rail_size.x - 3 * item_gap) / 4;
-    for (int i = 0; i < 4; ++i) {
+    const float item_width = (layout.rail_size.x - (count - 1) * item_gap) / count;
+    for (int i = 0; i < count; ++i) {
         ImGui::SetCursorPos(ImVec2(i * (item_width + item_gap), 0));
         if (TabButton(labels[i], ImVec2(item_width, layout.rail_size.y), tabs[i] == tab)) {
             if (tabs[i] == 4 && tab != 4) online_refresh_at = 0;
@@ -1018,6 +1057,9 @@ extern "C" void dcp_dash_frame(int width, int height, int down, float x, float y
         break;
     case 4:
         OnlineTab();
+        break;
+    case 5:
+        TouchpadTab();
         break;
     default:
         ManualTab();
