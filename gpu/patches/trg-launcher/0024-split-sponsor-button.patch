@@ -1,22 +1,22 @@
 --- a/include/trg/launcher.h
 +++ b/include/trg/launcher.h
-@@ -179,6 +179,9 @@
+@@ -180,6 +180,10 @@
    std::string label;
    std::string url;
    ImTextureID icon{};  // optional; drawn before the label
-+  // Optional second link: the footer button is then cut on a diagonal, this link on its right half (pen icon).
++  // Optional second link sharing the sponsor button, cut on a diagonal: the sponsor keeps the heart, this link
++  // gets a pen (footer: right half; touch header square: lower right triangle).
 +  std::string second_label;
 +  std::string second_url;
  };
  
- struct LauncherConfig {
+ // A button of the touch layout's bottom bar: one page, or a sheet listing several.
 --- a/src/launcher.cpp
 +++ b/src/launcher.cpp
-@@ -198,6 +198,117 @@
-   }
+@@ -213,7 +213,118 @@
    dl->AddText(font, font_size, ImVec2(x + icon + gap, cy - text.y * 0.5f), IM_COL32_WHITE, label);
    return pressed;
-+}
+ }
 +
 +// Two links in one footer button, cut on a diagonal: the sponsor on the left, the second link on the right.
 +constexpr float kPi = 3.14159265f;
@@ -105,7 +105,7 @@
 +  dl->PathArcTo(ImVec2(b.x - r, b.y - r), r, 0.0f, kPi * 0.5f);
 +  dl->PathLineTo(ImVec2(mx - k + cut, b.y));
 +  dl->PathFillConvex(colour(2, kSecondBlue, kSecondBlueHot, kSecondBlueActive));
-+
+ 
 +  const float cy = a.y + size.y * 0.5f;
 +  float x = a.x + m.pad;
 +  if (sponsor.icon != ImTextureID{}) {
@@ -127,11 +127,72 @@
 +    return left_pressed ? 1 : 2;
 +  }
 +  return 0;
- }
- 
++ }
++
  }  // namespace
-@@ -1372,11 +1483,18 @@
-   if (!sponsor.url.empty()) {
+ 
+ // ------------------------------------------------------------------- theme --
+@@ -1459,6 +1570,58 @@
+ 
+ void Launcher::DrawHeaderSponsor(ImVec2 at, float side) {
+   const SponsorLink& sponsor = config_.sponsor;
++  if (!sponsor.second_url.empty()) {
++    // The square cut from its top right to its bottom left corner: heart above, pen below.
++    ImGui::PushID("##sponsor_header_split");
++    ImGui::PushItemFlag(ImGuiItemFlags_NoNavDefaultFocus, true);
++    ImGui::SetCursorScreenPos(at);
++    const bool pressed_a = ImGui::InvisibleButton("##a", ImVec2(side, side * 0.5f));
++    const bool hover_a = ImGui::IsItemHovered(), held_a = ImGui::IsItemActive();
++    const bool focus_a = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
++    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + side * 0.5f));
++    const bool pressed_b = ImGui::InvisibleButton("##b", ImVec2(side, side * 0.5f));
++    const bool hover_b = ImGui::IsItemHovered(), held_b = ImGui::IsItemActive();
++    const bool focus_b = ImGui::IsItemFocused() && ImGui::GetIO().NavVisible;
++    ImGui::PopItemFlag();
++    ImGui::PopID();
++    const ImVec2 m = ImGui::GetIO().MousePos;
++    const bool upper = (m.x - at.x) + (m.y - at.y) < side;  // above the diagonal x + y = side
++    const bool hovered = hover_a || hover_b, held = held_a || held_b;
++    int over = 0;
++    if (hovered || held) over = upper ? 1 : 2;
++    else if (focus_a) over = 1;
++    else if (focus_b) over = 2;
++    if (hovered) {
++      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
++      ImGui::SetTooltip("%s", T((upper ? sponsor.label : sponsor.second_label).c_str()));
++    }
++    auto colour = [&](int which, ImVec4 base, ImVec4 hot, ImVec4 active) {
++      return ImGui::GetColorU32(over != which ? base : held ? active : hot);
++    };
++    ImDrawList* dl = ImGui::GetWindowDrawList();
++    const float r = 12 * s_, cut = 1.8f * s_;
++    const ImVec2 b(at.x + side, at.y + side);
++    dl->PathArcTo(ImVec2(at.x + r, at.y + r), r, kPi, kPi * 1.5f);
++    dl->PathLineTo(ImVec2(b.x - cut, at.y));
++    dl->PathLineTo(ImVec2(at.x, b.y - cut));
++    dl->PathFillConvex(colour(1, kSponsorPink, kSponsorPinkHot, kSponsorPinkActive));
++    dl->PathLineTo(ImVec2(b.x, at.y + cut));
++    dl->PathArcTo(ImVec2(b.x - r, b.y - r), r, 0.0f, kPi * 0.5f);
++    dl->PathLineTo(ImVec2(at.x + cut, b.y));
++    dl->PathFillConvex(colour(2, kSecondBlue, kSecondBlueHot, kSecondBlueActive));
++    const float icon = std::floor(side * 0.30f);
++    const ImVec2 hc(at.x + side * 0.32f, at.y + side * 0.32f);
++    if (sponsor.icon != ImTextureID{}) {
++      dl->AddImage(ImTextureRef(sponsor.icon), ImVec2(hc.x - icon * 0.5f, hc.y - icon * 0.5f),
++                   ImVec2(hc.x + icon * 0.5f, hc.y + icon * 0.5f));
++    }
++    DrawPen(dl, ImVec2(at.x + side * 0.68f, at.y + side * 0.68f), icon, IM_COL32_WHITE);
++    if (pressed_a || pressed_b) {
++      const bool first = ImGui::IsMouseReleased(ImGuiMouseButton_Left) ? upper : pressed_a;
++      OpenUrl(first ? sponsor.url : sponsor.second_url);
++    }
++    return;
++  }
+   ImGui::SetCursorScreenPos(at);
+   ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12 * s_);
+   ImGui::PushStyleColor(ImGuiCol_Button, kSponsorPink);
+@@ -1660,11 +1823,18 @@
+   if (!sponsor.url.empty() && !config_.mobile.enabled) {
      ImFont* font = config_.fonts.semibold;
      const float font_size = ImGui::GetFontSize();
 -    const ImVec2 size(SponsorButtonWidth(sponsor, font, font_size, s_), bh);
