@@ -2,10 +2,10 @@
 
 # Dragon's Crown Pro — Retroid Pocket Duo 판
 
-**[saulob/dragons-crown-pro-pc](https://github.com/saulob/dragons-crown-pro-pc) 안드로이드 포트(v2.0.0, FEXCore)에 레트로이드 포켓 듀오의 두 번째 화면을 붙인 포크**
+**[saulob/dragons-crown-pro-pc](https://github.com/saulob/dragons-crown-pro-pc) 안드로이드 포트(v2.1.0, FEXCore)에 레트로이드 포켓 듀오의 두 번째 화면을 붙인 포크**
 
 A fork of the Dragon's Crown Pro PC port's Android build for the **Retroid Pocket Duo**: a bottom-screen dashboard,
-dungeon helpers, Korean launcher and a Duo-safe Turnip driver.
+a Vita-style bottom-screen touchpad, dungeon helpers, Korean launcher and game menu, and a Duo-safe Turnip driver.
 
 [변경 기록 / Changelog](CHANGELOG-DUO.md) · [듀오판 블로그](https://ep7oy.tistory.com) · [원작 후원 / Sponsor the original](https://github.com/sponsors/saulob)
 
@@ -18,16 +18,18 @@ dungeon helpers, Korean launcher and a Duo-safe Turnip driver.
 
 | | |
 | --- | --- |
-| **하단 화면 대시보드** | 게임을 켜면 듀오 아래 화면에 게임 메뉴·던전·요리·온라인·설명서 탭이 뜹니다. 터치로 쓰고, 게임 조작을 뺏지 않습니다. |
+| **하단 화면 대시보드** | 게임을 켜면 듀오 아래 화면에 게임 메뉴·던전·요리·온라인·설명서·터치패드 탭이 뜹니다. 터치로 쓰고, 게임 조작을 뺏지 않습니다. |
 | **게임 메뉴** | 포트의 환경 설정·치트 메뉴를 아래 화면 버튼으로 열고 조작합니다(키보드 F1 없이). |
 | **던전: 룬 마법** | 비석과 가진 룬으로 쓸 수 있는 룬 마법을 보여 주고, 원하는 효과를 누르면 룬 3개를 자동으로 입력합니다. |
 | **던전: 도둑 오토** | 주변 상자·문을 표시하고, 켜 두면 도둑이 대응하는 상자·문을 자동으로 찾아 엽니다. |
 | **요리** | 캠프에서 가진 재료로 만들 수 있는 요리를 그림으로 보여 주고, 누르면 1P가 자동으로 조리합니다. |
 | **온라인** | 런처의 친구 관리(친구 코드, 요청 수락·거절, 방 코드로 참가)를 아래 화면에서 합니다. |
 | **설명서** | 게임 설명서를 두 손가락으로 확대·이동하며 봅니다. |
-| **한글 런처** | 런처 문장 전체를 한국어로 옮겼습니다. 런처 **게임플레이 → Menu & Subtitles**를 한국어로 고르면 런처도 한국어가 됩니다. |
-| **듀오용 그래픽 드라이버** | 원본에 들어 있는 Turnip 26.3.1은 듀오(Adreno 722)에서 화면이 세로줄로 깨집니다. 듀오에서 정상으로 그리는 Turnip(Mesa 26.99.99)을 넣습니다. |
-| **런처 아래 버튼** | 원작자 후원과 듀오판 블로그를 대각선으로 반씩 나눈 버튼. |
+| **터치패드** | 아래 화면을 비타처럼 씁니다. 위 화면과 같은 16:9 판의 어느 자리를 누르면 위 화면의 같은 자리로 손 커서가 가고, 톡 치면 클릭합니다(듀얼쇼크 가운데 터치패드 입력). |
+| **한글 런처·게임 메뉴** | 런처 문장 전체와, 게임 중 뒤로 가기로 여는 안드로이드 게임 메뉴(게임 종료, 가상 패드, 버튼 배치 편집, 복구 도구)를 한국어로 옮겼습니다. 런처 **게임플레이 → Menu & Subtitles**를 한국어로 고르면 함께 한국어가 됩니다. |
+| **가상 패드 기본 꺼짐** | 원본 v2.1.0은 화면 가상 패드를 기본으로 켭니다. 듀오는 본체 버튼이 있으니 기본으로 끕니다. 런처 **조작** 페이지나 게임 메뉴에서 켤 수 있습니다. |
+| **듀오용 그래픽 드라이버** | 원본에 들어 있는 Turnip 26.3.1은 듀오(Adreno 722)에서 화면이 세로줄로 깨집니다. 듀오에서 정상으로 그리는 Turnip(Mesa 26.99.99)을 원본 드라이버 목록의 같은 자리에 넣어, 자동 선택에서 그대로 잡힙니다. |
+| **후원 버튼** | 런처 오른쪽 위 네모 버튼을 대각선으로 반씩 나눴습니다. 분홍 하트는 원작자 후원, 파란 연필은 듀오판 블로그. |
 
 요리 자동은 실기에서 아직 덜 다듬어졌습니다. 이상한 점은 [블로그](https://ep7oy.tistory.com)나 이슈로 알려 주시면 제보 오는 대로 고칩니다.
 
@@ -36,10 +38,11 @@ dungeon helpers, Korean launcher and a Duo-safe Turnip driver.
 듀오판은 **소스로만 배포**합니다. 빌드한 APK에는 게임 파일에서 뽑은 그림·글꼴이 들어가므로 올리지 않습니다.
 아래 [맥에서 빌드](#맥에서-빌드)로 자기 게임 파일을 넣어 직접 빌드한 뒤 설치합니다.
 
-1. 같은 앱 ID(`io.github.dragonscrownpropc`)를 쓰므로, 원본 v2.0.0 앱이 **같은 서명**으로 깔려 있으면 그 위에 덮어 설치되고 설치한 게임과 세이브가 그대로 남습니다. 서명이 다르면 원본을 지운 뒤 설치해야 하니, 세이브를 먼저 내보내 두세요(런처 **세이브 → 내보내기**).
+1. 같은 앱 ID(`io.github.dragonscrownpropc`)를 쓰므로, 원본 앱이 **같은 서명**으로 깔려 있으면 그 위에 덮어 설치되고 설치한 게임과 세이브가 그대로 남습니다. 서명이 다르면 원본을 지운 뒤 설치해야 하니, 세이브를 먼저 내보내 두세요(런처 **세이브 → 내보내기**).
 2. 런처에서 **게임 관리**로 게임을 설치합니다(`.pkg` 또는 게임 폴더).
 3. 다른 앱의 세이브는 **세이브 → Import PS4 save**로 `SAVE0.DAT`이 든 폴더를 고르면 가져옵니다. 바뀌는 세이브는 자동으로 백업됩니다.
 4. **플레이**를 누르면 위 화면은 게임, 아래 화면은 대시보드가 됩니다.
+5. 커서로 상자·문을 고를 때는 아래 화면 **터치패드** 탭을 쓰면 위 화면을 가리지 않고 짚을 수 있습니다.
 
 ## 맥에서 빌드
 
@@ -52,7 +55,7 @@ tools/build-android.sh Release        # 결과: build/android/apk/dcp-android-re
 
 | 변수 | 내용 |
 | --- | --- |
-| `DCP_TURNIP_ASSETS` | 듀오용 Turnip 묶음 폴더. `turnip/<zip>`(안에 `vulkan.turnip.so`, `meta.json`)와 `turnip/turnip-driver.txt`(버전·해시) |
+| `DCP_TURNIP_ASSETS` | 듀오용 Turnip 묶음 폴더. `turnip/<zip>`(안에 `vulkan.turnip.so`, `meta.json`). 스크립트가 `android/drivers/turnip.txt`를 바탕으로 버전·해시를 적은 `driver.txt`를 만들어 원본 Turnip 자리에 넣습니다 |
 | `DCP_RUNE_UI` | 하단 화면 그림 폴더. 자기 게임 파일로 만듭니다: `python3 tools/android_dash_build.py <app0 폴더> <작업 폴더>` → `<작업 폴더>/apk` |
 | `DCP_ICON` | 앱 아이콘으로 쓸 게임의 `sce_sys/icon0.png`. 없으면 원본 아이콘 |
 
@@ -61,7 +64,7 @@ tools/build-android.sh Release        # 결과: build/android/apk/dcp-android-re
 
 ## 브랜치
 
-- `codex/duo-fex` (기본): 원본 v2.0.0 FEX 앱 + 듀오 기능. 지금 쓰는 판.
+- `codex/duo-fex` (기본): 원본 v2.1.0 FEX 앱 + 듀오 기능. 지금 쓰는 판.
 - `android`: 이전 Box64 판(`dev.dcpsrc.android`). 더는 고치지 않습니다.
 
 ## 고마운 분들
