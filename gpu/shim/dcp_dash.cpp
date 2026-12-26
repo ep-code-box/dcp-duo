@@ -835,8 +835,8 @@ void OnlineTab() {
     if (frames++ % 10 == 0) runtime_online_dash_update(&online_dash);
     const RuntimeOnlineDash& d = online_dash;
     if (!d.active) {
-        SectionTitle("온라인", "");
-        ImGui::TextWrapped("온라인 플레이가 꺼져 있습니다. 게임을 종료한 뒤 런처의 온라인 페이지에서 온라인 플레이를 켜고 다시 시작하면 친구와 방을 여기서 볼 수 있습니다.");
+        SectionTitle("온라인", "온라인 플레이가 꺼져 있습니다.");
+        ImGui::TextUnformatted("켜는 곳: 런처 > 온라인 > 온라인 플레이");
         return;
     }
     if (now >= online_refresh_at) {
