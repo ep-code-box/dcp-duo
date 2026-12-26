@@ -836,7 +836,7 @@ void OnlineTab() {
     const RuntimeOnlineDash& d = online_dash;
     if (!d.active) {
         SectionTitle("온라인", "");
-        ImGui::TextWrapped("온라인 플레이가 꺼져 있습니다. dcp.ini의 online_enabled = 1로 켭니다.");
+        ImGui::TextWrapped("온라인 플레이가 꺼져 있습니다. 게임을 종료한 뒤 런처의 온라인 페이지에서 온라인 플레이를 켜고 다시 시작하면 친구와 방을 여기서 볼 수 있습니다.");
         return;
     }
     if (now >= online_refresh_at) {
