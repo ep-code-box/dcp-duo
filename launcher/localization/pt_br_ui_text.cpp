@@ -201,8 +201,9 @@ Display\s	Tela\s
  (not connected)	 (desconectada)
  (primary)	 (principal)
 Aspect Ratio	Proporção
-Sets the game's target rendering format and the Window size choices.	Define o formato de renderização do jogo e as opções de Tamanho da janela.
+Sets the game's aspect ratio and the Window size choices. Automatic matches the selected display.	Define a proporção do jogo e as opções de Tamanho da janela. Automático ajusta à tela selecionada.
 This game build renders at 16:9; the other aspect ratios are not available for it.	Esta versão do jogo renderiza em 16:9; as outras proporções não estão disponíveis para ela.
+Automatic (Match Display)	Automático (Ajustar à tela)
 16:9 Original	16:9 Original
 16:10	16:10
 21:9 Ultrawide	21:9 Ultrawide
@@ -212,6 +213,9 @@ This game build renders at 16:9; the other aspect ratios are not available for i
 True Ultrawide	True Ultrawide
 Experimental. Expands gameplay beyond 16:9. Some scenes may show unintended background elements. Available with 21:9 and 32:9.	Experimental. Expande a jogabilidade além de 16:9. Algumas cenas podem mostrar elementos de fundo indesejados. Disponível com 21:9 e 32:9.
 This game build's scene projection is not verified; True Ultrawide is not available for it.	A projeção de cena desta versão do jogo não foi verificada; o True Ultrawide não está disponível para ela.
+True Aspect Ratio	True Aspect Ratio
+Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay 16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.	Mantém as proporções do jogo e mostra mais do cenário acima e abaixo. Telas com imagem fixa continuam em 16:9 com barras pretas. Desligado comprime a imagem 16:9 para caber no formato. Disponível com 16:10, 4:3 e 5:4.
+This game build's scene projection is not verified; True Aspect Ratio is not available for it.	A projeção de cena desta versão do jogo não foi verificada; o True Aspect Ratio não está disponível para ela.
 Camera Mode	Modo da Câmera
 Camera Zoom	Zoom da Câmera
 Original (Default)	Original (Padrão)
@@ -809,6 +813,8 @@ Unlock Ultimate + Tower of Mirages	Desbloquear Supremo + Torre das Miragens
 AI Companion Cooking	Culinária dos Companheiros
 Allow AI-controlled companions to prepare and serve food during cooking camps.	Permite que os companheiros controlados pela IA preparem e sirvam comida nos acampamentos de culinária.
 Not available for this build yet: its cooking camp has not been checked.	Ainda não disponível nesta versão: o acampamento de culinária dela ainda não foi verificado.
+Stop Cooking Timer	Parar cronômetro do cooking
+Stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown.	Interrompe a contagem regressiva do cooking, permitindo cozinhar no seu próprio ritmo. Desative para continuar a contagem.
 Opens the Labyrinth of Chaos as soon as the Stables are available. Floors, rewards and progress stay the game's own.	Abre o Labirinto do Caos assim que os Estábulos estiverem disponíveis. Andares, recompensas e progresso continuam sendo os do próprio jogo.
 Lets the Temple change the difficulty to Ultimate as soon as the Stables are available. On Ultimate, the Stables lead to the Tower of Mirages. Nothing is marked as cleared. A character on Ultimate stays on it when this is turned Off: change back to Normal at the Temple first.	Permite que o Templo mude a dificuldade para Supremo assim que os Estábulos estiverem disponíveis. No Supremo, os Estábulos levam à Torre das Miragens. Nada é marcado como concluído. Um personagem no Supremo continua nele quando esta opção é desativada: volte para Normal no Templo antes.
 Return to tavern	Voltar à taverna
@@ -1776,6 +1782,11 @@ Gameplay edits and cheats affect future results for that character. Multiplayer 
 Eligible for competitive leaderboards	Elegível para os rankings competitivos
 Not eligible for new competitive Leaderboard results.	Não elegível para novos resultados nos Rankings competitivos.
 Character integrity could not be verified	Não foi possível verificar a integridade do personagem
+Undetermined history: a cheat was recorded and this character may be the one that used it.	Histórico indeterminado: uma trapaça foi registrada e este personagem pode ser o que a usou.
+Identity awaiting resolution: it is settled the next time the game saves.	Identidade aguardando resolução: ela é definida na próxima vez que o jogo salvar.
+Integrity file unavailable: the integrity data is damaged or could not be written.	Arquivo de integridade indisponível: os dados de integridade estão danificados ou não puderam ser gravados.
+Read failure: the integrity data could not be read. Try again.	Falha de leitura: não foi possível ler os dados de integridade. Tente novamente.
+Incompatible version: the integrity data was written by a newer version of the launcher.	Versão incompatível: os dados de integridade foram gravados por uma versão mais nova do launcher.
 Shared resource integrity could not be verified	Não foi possível verificar a integridade dos recursos compartilhados
 Clean Resources	Recursos Limpos
 Gold Held is eligible	O Ouro Acumulado é elegível
@@ -1871,7 +1882,7 @@ Missing features	Recursos ausentes
 Turnip Legacy	Turnip Legacy
 The driver choice applies at the next game start.	A escolha de driver vale a partir do próximo início do jogo.
 The driver will be tried again at the next game start.	O driver será tentado de novo no próximo início do jogo.
-Recommended. Uses Turnip (Mesa) on Adreno 6xx and 7xx with Android 14 or newer, Turnip Legacy (Mesa) on Android 11 to 13 or after Turnip (Mesa) failed, and the system driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the bundled driver shown to work there.	Recomendado. Usa o Turnip (Mesa) em Adreno 6xx e 7xx com Android 14 ou mais novo, o Turnip Legacy (Mesa) no Android 11 a 13 ou depois que o Turnip (Mesa) falhou, e o driver do sistema nos demais casos, Mali inclusive. Em um celular testado com este jogo no qual o driver do sistema falha, usa o driver incluído que comprovadamente funciona nele.
+Recommended. Uses Turnip (Mesa) on Adreno 6xx and 7xx with Android 14 or newer, Turnip Legacy (Mesa) on Android 11 to 13 or after Turnip (Mesa) failed, Stable Turnip v2 with SYSMEM on Adreno 830 with Android 14 or newer, and the system driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the bundled driver shown to work there.	Recomendado. Usa o Turnip (Mesa) em Adreno 6xx e 7xx com Android 14 ou mais novo, o Turnip Legacy (Mesa) no Android 11 a 13 ou depois que o Turnip (Mesa) falhou, o Stable Turnip v2 com SYSMEM no Adreno 830 com Android 14 ou mais novo, e o driver do sistema nos demais casos, Mali inclusive. Em um celular testado com este jogo no qual o driver do sistema falha, usa o driver incluído que comprovadamente funciona nele.
 The Vulkan driver of your phone's own Android system.	O driver Vulkan do próprio sistema Android do seu celular.
 Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.	Driver do Mesa para GPUs Qualcomm Adreno. Não funciona em Mali.
 Mesa's experimental driver for Arm Mali GPUs, used when you choose it or on a phone where Automatic recommends it. Results differ between builds and phones: one can work while another shows a broken picture or stops.	Driver experimental do Mesa para GPUs Arm Mali, usado quando você o escolhe ou em um celular no qual o Automático o recomenda. O resultado muda entre compilações e celulares: um pode funcionar enquanto outro mostra a imagem quebrada ou para.

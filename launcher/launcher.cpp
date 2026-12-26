@@ -196,7 +196,9 @@ constexpr char kUpscaleHelp[] =
 constexpr char kSharpenHelp[] =
     "Sharpens the final picture (AMD RCAS). It applies when the window is the size of the render resolution, or "
     "together with FSR 1 in a bigger window.";
-constexpr char kAspectRatioHelp[] = "Sets the game's target rendering format and the Window size choices.";
+constexpr char kAspectRatioHelp[] =
+    "Sets the game's aspect ratio and the Window size choices. Automatic matches the selected display.";
+constexpr char kAutomaticAspectName[] = "Automatic (Match Display)";
 constexpr char kRenderResolutionHelp[] =
     "The resolution the game renders at. It is separate from the window size: the picture is scaled to the window. "
     "1440p and above need a powerful graphics card.";
@@ -207,6 +209,11 @@ constexpr char kTrueUltrawideHelp[] =
     "21:9 and 32:9.";
 constexpr char kUnverifiedTrueUltrawideHelp[] =
     "This game build's scene projection is not verified; True Ultrawide is not available for it.";
+constexpr char kTrueAspectRatioHelp[] =
+    "Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay "
+    "16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.";
+constexpr char kUnverifiedTrueAspectRatioHelp[] =
+    "This game build's scene projection is not verified; True Aspect Ratio is not available for it.";
 constexpr char kCameraModeHelp[] =
     "Original keeps the game's camera. Stable smooths small camera movements and zoom changes. Follow Player keeps "
     "the camera on your character, also online; with several players on this PC the screen stays shared. Scripted "
@@ -301,6 +308,8 @@ constexpr char kEnableBossBattleHelp[] =
     "progress. Online, only the host needs this option; guests with a compatible version join automatically.";
 constexpr char kAiCompanionCookingHelp[] = "Allow AI-controlled companions to prepare and serve food during cooking camps.";
 constexpr char kAiCompanionCookingUnverifiedText[] = "Not available for this build yet: its cooking camp has not been checked.";
+constexpr char kStopCookingTimerHelp[] =
+    "Stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown.";
 constexpr char kShareBossBattleStatisticsHelp[] =
     "Sends your Boss Battle results (boss, class, level, difficulty, outcome, fight time and integrity) to the "
     "community server, also without Online Play. No save, inventory or name is sent, and these statistics are never "
@@ -2292,6 +2301,9 @@ private:
 #endif
         std::vector<trg::Option> aspects;
         const bool restricted = RestrictedToNativeResolution(build_);
+        if (!restricted) {
+            aspects.push_back({DCP_ASPECT_AUTO_KEY, kAutomaticAspectName});
+        }
         for (const DcpAspectRatio& aspect : dcp_aspect_ratios) {
             if (!restricted || std::string_view(aspect.key) == kDefaultAspectRatio) {
                 aspects.push_back({aspect.key, aspect.name});
@@ -2304,10 +2316,17 @@ private:
             settings_.SetInt(kWindowWidthKey, WindowSizeOf(height, SavedAspectRatio()).width);
         }
         const bool ultrawide_available = TrueUltrawideAvailable(build_);
-        ImGui::BeginDisabled(!ultrawide_available || !dcp_true_ultrawide_applies(&SavedAspectRatio()));
-        ui.Toggle("True Ultrawide", ultrawide_available ? kTrueUltrawideHelp : kUnverifiedTrueUltrawideHelp,
-                  kTrueUltrawideKey, false, "Off", "On");
-        ImGui::EndDisabled();
+        if (dcp_true_aspect_applies(&SavedAspectRatio())) {
+            ImGui::BeginDisabled(!ultrawide_available);
+            ui.Toggle("True Aspect Ratio", ultrawide_available ? kTrueAspectRatioHelp : kUnverifiedTrueAspectRatioHelp,
+                      kTrueAspectRatioKey, AspectRatioIsAutomatic(settings_), "Off", "On");
+            ImGui::EndDisabled();
+        } else if (dcp_true_ultrawide_applies(&SavedAspectRatio())) {
+            ImGui::BeginDisabled(!ultrawide_available);
+            ui.Toggle("True Ultrawide", ultrawide_available ? kTrueUltrawideHelp : kUnverifiedTrueUltrawideHelp,
+                      kTrueUltrawideKey, false, "Off", "On");
+            ImGui::EndDisabled();
+        }
         CameraRows(ui);
 #ifndef __ANDROID__ // Android: Vulkan only; the GPU Driver section chooses the driver
         RendererRow(ui);
@@ -2346,8 +2365,21 @@ private:
         ui.Combo("Camera Zoom", kCameraZoomHelp, kCameraZoomKey, "dynamic", zooms);
     }
 
+    // The selected monitor, or on Android the screen the game fills; 0 x 0 when none is known.
+    SDL_Point DisplayShape() const {
+#ifdef __ANDROID__
+        const ImVec2 screen = ImGui::GetIO().DisplaySize;
+        return {int(screen.x), int(screen.y)};
+#else
+        const Display* display = DisplayForSetting(displays_, settings_.GetInt(kMonitorKey, 1));
+        return display ? SDL_Point{display->bounds.w, display->bounds.h} : SDL_Point{0, 0};
+#endif
+    }
+
     const DcpAspectRatio& SavedAspectRatio() const {
-        return dcp_aspect_ratios[dcp_aspect_index(settings_.Get(kAspectRatioKey, kDefaultAspectRatio).c_str())];
+        const SDL_Point display = DisplayShape();
+        return dcp_aspect_ratios[dcp_aspect_resolve(settings_.Get(kAspectRatioKey, kDefaultAspectRatio).c_str(),
+                                                    display.x, display.y)];
     }
 
     void WindowSizeCombo() {
@@ -2498,6 +2530,11 @@ private:
             ui.Toggle("AI Companion Cooking", kAiCompanionCookingHelp, kAiCompanionCookingKey, false, "Off", "On");
         } else {
             ui.Info("AI Companion Cooking", kAiCompanionCookingUnverifiedText);
+        }
+        if (StopCookingTimerAvailable(build_)) {
+            ui.Toggle("Stop Cooking Timer", kStopCookingTimerHelp, kStopCookingTimerKey, false, "Off", "On");
+        } else {
+            ui.Info("Stop Cooking Timer", kAiCompanionCookingUnverifiedText);
         }
         if (kSeparateGameProcessAvailable) {
             ui.Toggle("Allow overlay programs", kAllowOverlayProgramsHelp, kAllowOverlayProgramsKey, false, "Off", "On");
@@ -2996,16 +3033,18 @@ private:
         return [user = UserDir(), app0 = files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path()] {
             LocalSnapshot snapshot;
             snapshot.records = leaderboards::ReadLocalRecords(user);
-            const auto combat_records = combat::ReadLocalRecords(user);
+            auto combat_records = combat::ReadLocalRecords(user);
             if (!combat_records.empty()) {
-                const auto characters = character_sync::ReadSnapshot(user).characters;
-                for (const auto& record : combat_records) {
+                const auto saved = character_sync::ReadSnapshot(user);
+                const auto& characters = saved.characters;
+                for (const auto& record : combat::MergeCopies(std::move(combat_records), saved.copies)) {
                     const auto character = std::ranges::find(characters, record.id, &character_sync::Character::id);
                     const bool known = character != characters.end();
                     snapshot.combat.push_back({record.id, known ? character->name : std::string{},
                                                character_sync::ClassWire(record.klass), record.totals,
                                                known && character->integrity >= 0 ? std::optional<int>(character->integrity)
-                                                                                  : std::nullopt});
+                                                                                  : std::nullopt,
+                                               known ? IntegrityUnknownHelp(character->unknown) : nullptr});
                 }
             }
             if (app0.empty()) return snapshot;

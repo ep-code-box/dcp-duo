@@ -22,6 +22,7 @@
 #include "cheat_hooks.h"
 #include "combat_hooks.h"
 #include "comms_bridge.h"
+#include "cooking_timer.h"
 #include "cyrillic_glyphs.h"
 #include "dcp_launcher.h"
 #include "dcp_resolution.h"
@@ -44,6 +45,7 @@
 #include "native_frames.h"
 #include "network_access.h"
 #include "party_hook.h"
+#include "pass_points.h"
 #include "runtime_cheats.h"
 #include "scan_fixture.h"
 #include "skip_intro.h"
@@ -245,16 +247,47 @@ bool Ultrawide(Run& run) {
            dcp_apply_true_ultrawide(run.image, run.size, slots, loads, DCP_ORTHO_LOADS, 1.3125, error, sizeof(error)) == 1;
 }
 
-// The camera view and frame commit hooks are True Ultrawide's; Advanced Camera adds the pointer draw.
+// The camera view and frame commit hooks are True Ultrawide's; Advanced Camera adds the pointer draw and the points the
+// game converts between passes.
 bool AdvancedCamera(Run& run) {
     if (!run.game || !run.game->true_ultrawide) return false;
     DcpExecRange range;
     const DcpImageView view = run.View(range);
     uint32_t site = 0;
     char failure[192];
-    return dcp_resolve_camera_pointer(run.game, &view, &site, failure, sizeof(failure)) == 1 &&
+    if (dcp_resolve_camera_pointer(run.game, &view, &site, failure, sizeof(failure)) != 1) return false;
+    const uint32_t points = pass_points_locate(run.image, run.size, site);
+    return points != 0 &&
            advanced_camera_pointer_install(run.image, run.size, run.entry, site, run.stubs,
-                                           advanced_camera_pointer_stub_bytes()) == 1;
+                                           advanced_camera_pointer_stub_bytes()) == 1 &&
+           pass_points_install(run.image, run.size, run.entry, points, run.stubs + advanced_camera_pointer_stub_bytes(),
+                               pass_points_stub_bytes()) == 1;
+}
+
+// A target taller than 16:9 uses True Ultrawide's hooks with its growth and leaves the pass projections alone.
+bool TrueAspect(Run& run) {
+    if (!run.game || !run.game->true_ultrawide) return false;
+    char detail[720] = {};
+    ultrawide_hooks_forget();
+    bool installed = false;
+    if (!run.game->features_by_signature) {
+        if (!ultrawide_hooks_can_grow(run.image, run.size, run.entry, nullptr)) return false;
+        ultrawide_hooks_set_growth(4.0f / 3.0f);
+        installed = ultrawide_hooks_install(run.image, run.size, run.entry, run.stubs, ultrawide_hooks_stub_bytes(), 1.0, detail,
+                                            sizeof(detail)) == 1;
+    } else {
+        DcpExecRange range;
+        const DcpImageView view = run.View(range);
+        DcpFeatureSites located;
+        dcp_resolve_features(run.game, &view, 0, 1, &located);
+        if (!located.ultrawide || !ultrawide_hooks_can_grow(run.image, run.size, run.entry, &located.ultrawide_sites)) return false;
+        ultrawide_hooks_set_growth(4.0f / 3.0f);
+        installed = ultrawide_hooks_install_located(run.image, run.size, run.entry, &located.ultrawide_sites, run.stubs,
+                                                    ultrawide_hooks_stub_bytes(), 1.0, detail, sizeof(detail)) == 1;
+    }
+    installed = installed && ultrawide_hooks_world_ready() && std::string_view(detail).find("off (") == std::string_view::npos;
+    ultrawide_hooks_forget();
+    return installed;
 }
 
 bool Lzcnt(Run& run) {
@@ -445,11 +478,18 @@ bool DefaultMessages(Run& run) {
     return default_message_install(run.image, run.size, run.entry, MessageText, MessageText, run.stubs, default_message_stub_bytes()) == 1;
 }
 
+// The fixture plants only the main sites, so every optional group is reported absent; anything else is still printed.
+void ReportAppearanceNote(const char* text) {
+    if (!std::strstr(text, "unavailable")) std::printf("Appearance runtime: %s\n", text);
+}
+
 bool Appearance(Run& run) {
     if (!run.game) return false;
     AppearanceSites sites{};
+    appearance_hooks_set_notes(ReportAppearanceNote);
     const bool installed = appearance_hooks_locate(run.image, run.size, &sites) &&
                            appearance_hooks_install(run.image, run.size, run.entry, &sites, run.stubs, appearance_hooks_stub_bytes()) == 1;
+    appearance_hooks_set_notes(nullptr);
     appearance_hooks_set_weapon_names(nullptr, nullptr);
     return installed;
 }
@@ -526,6 +566,7 @@ enum Flags : unsigned {
     kOptional = 8,    // some of its sites only add to it: a refused one is left alone
     kData = 16,       // patches data found by content, not instructions
     kMayKeep = 32,    // some builds already have what it asks for
+    kAlternative = 64, // takes another feature's place: the two are never installed together
 };
 
 struct Feature {
@@ -540,6 +581,7 @@ const std::vector<Feature>& Features() {
     static const std::vector<Feature> features = {
         {"Render resolution and 4K", Resolution, ResolutionPath, kNone},
         {"True Ultrawide", Ultrawide, CheatPath, kParts},
+        {"True Aspect Ratio", TrueAspect, CheatPath, kParts | kAlternative},
         {"Advanced Camera", AdvancedCamera, Shared, kNone},
         {"LZCNT compatibility", Lzcnt, [](const GameBuild& b) { return RecordPath(lzcnt_builds, b); }, kAnyImage},
         {"Cheats", Cheats, CheatPath, kIndependent},
@@ -674,7 +716,9 @@ void CheckTogether(const Subject& subject, bool online) {
     for (size_t i = 0; i < Features().size(); ++i) {
         const Feature& feature = Features()[i];
         const std::string_view name = feature.name;
-        if (feature.expect(*subject.build) == Path::kNotNeeded || name == "Menu Buttons (Japanese)") continue;
+        if (feature.expect(*subject.build) == Path::kNotNeeded || name == "Menu Buttons (Japanese)" ||
+            (feature.flags & kAlternative))
+            continue;
         const bool online_only = name == "Party hooks" || name == "Party pass guard" || name == "Early Story Online" || name == "Boss Battle Online" ||
                                  name == "Quick Chat" || name == "Online System type" || name == "Character stat hooks";
         if (name == "Early Story Online" || (online ? name == "Cheats" || name == "Boss Battle" : online_only)) continue;
@@ -756,6 +800,7 @@ constexpr LauncherBuildUse kLauncherBuildUses[] = {
     {"UnlockGalleryAvailable(build_)", true},
     {"BossBattleAvailable(build_)", true},
     {"AiCompanionCookingAvailable(build_)", true},
+    {"StopCookingTimerAvailable(build_)", true},
     {"xbox_available_ = build_ && XboxPromptsAvailable(paths_.app0, *build_, XboxPromptsPatch());", true},
     {"if (build_ && !xbox_available_) {"},
     {"const bool xbox_allowed = !build_ || xbox_available_;"},
@@ -852,6 +897,7 @@ constexpr Installer kInstallers[] = {
     {"character_override_hooks_install", "Character stat hooks"},
     {"combat_hook_install", "Combat Statistics"},
     {"comms_bridge_install", "Quick Chat"},
+    {"cooking_timer_install", nullptr},              // located and verified against the timer code (CheckCookingTimer)
     {"cyrillic_glyphs_install", "Text fonts"},
     {"dcp_crash_dump_install", nullptr},
     {"dcp_apply_resolution", "Render resolution and 4K"},
@@ -870,6 +916,7 @@ constexpr Installer kInstallers[] = {
     {"native_frames_install", "Native frames"},
     {"party_hook_install_located", "Party hooks"},
     {"party_pass_guard_install", "Party pass guard"},
+    {"pass_points_install", "Advanced Camera"},
     {"runtime_cheat_hooks_install", "Cheats"},
     {"runtime_cheat_hooks_install_located", "Cheats"},
     {"runtime_log_install_cleanup", nullptr},
@@ -941,6 +988,25 @@ void CheckAiCooking() {
         AiCookSites sites;
         Check(ai_cooking_locate(blank.data(), blank.size(), key.c_str(), &sites) != nullptr,
               key + " refuses an image without the verified camp code");
+    }
+}
+
+// Stop Cooking Timer follows AI Companion Cooking's camp hook on every supported build; its timer decrement is pinned
+// where the executable was read and searched elsewhere, and an image without the verified timer code is refused.
+void CheckCookingTimer() {
+    g_scope = "contract";
+    const std::set<std::string> read = {"CUSA10454-1.00", "CUSA10454-1.01", "CUSA07001-1.00",
+                                        "CUSA07001-1.02", "CUSA07001-1.03", "CUSA10209-1.00"};
+    std::vector<uint8_t> blank(0x100000, 0xcc);
+    for (const GameBuild& build : SupportedBuilds()) {
+        const std::string key = BuildKey(build);
+        Check(cooking_timer_stub_bytes(key.c_str()) != 0 && StopCookingTimerAvailable(&build),
+              key + " offers Stop Cooking Timer and the loader reserves its hook");
+        Check((cooking_timer_build_known(key.c_str()) != 0) == (read.count(key) != 0),
+              key + " has a pinned timer decrement exactly when its executable was read");
+        CookingTimerSite site;
+        Check(cooking_timer_locate(blank.data(), blank.size(), key.c_str(), &site) != nullptr,
+              key + " refuses an image without the verified timer code");
     }
 }
 
@@ -1025,6 +1091,7 @@ ContractResult RunBuildContract() {
     CheckLauncherBuildUses();
     CheckBuildTables();
     CheckAiCooking();
+    CheckCookingTimer();
     ListDifferences();
     for (const Feature& feature : Features()) g_result.features.push_back(feature.name);
     for (const GameBuild& build : SupportedBuilds()) {

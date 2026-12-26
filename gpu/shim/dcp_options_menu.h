@@ -208,12 +208,16 @@ inline constexpr char kRendererHelp[] =
 #endif
 inline constexpr Choice kRenderResolutions[] = {{"native", "Native (1080p)"}, {"480p", "480p"},   {"720p", "720p"},
                                                 {"1440p", "1440p"},           {"1800p", "1800p"}, {"4K", "4K"}};
-inline constexpr Choice kAspectRatios[] = {{"16:9", "16:9 Original"},
+inline constexpr Choice kAspectRatios[] = {{"auto", "Automatic (Match Display)"},
+                                           {"16:9", "16:9 Original"},
                                            {"16:10", "16:10"},
                                            {"21:9", "21:9 Ultrawide"},
                                            {"32:9", "32:9 Super Ultrawide"},
                                            {"4:3", "4:3"},
                                            {"5:4", "5:4"}};
+inline constexpr char kTrueAspectRatioHelp[] =
+    "Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay "
+    "16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.";
 inline constexpr Choice kCameraModes[] = {
     {"original", "Original (Default)"}, {"stable", "Stable"}, {"follow_player", "Follow Player"}};
 inline constexpr Choice kCameraZooms[] = {{"dynamic", "Dynamic (Default)"}, {"50", "50%"},   {"75", "75%"},
@@ -259,6 +263,7 @@ enum class Id {
     VSync,
     AspectRatio,
     TrueUltrawide,
+    TrueAspectRatio,
     CameraMode,
     CameraZoom,
     Renderer,
@@ -289,6 +294,7 @@ enum class Id {
     UnlockLabyrinth,
     UnlockUltimateTower,
     AiCompanionCooking,
+    StopCookingTimer,
     TrophyNotifications,
     TrophyPosition,
     TrophyDuration,
@@ -320,6 +326,8 @@ inline constexpr Setting kSettings[] = {
      "Experimental. Expands gameplay beyond 16:9. Some scenes may show unintended background elements. Available with "
      "21:9 and 32:9.",
      Apply::Restart, kOffOn, DcpSettings::TrueUltrawide},
+    {Id::TrueAspectRatio, Page::Display, "true_aspect_ratio", "True Aspect Ratio", kTrueAspectRatioHelp, Apply::Restart,
+     kOffOn, DcpSettings::TrueUltrawide},
     {Id::CameraMode, Page::Display, ADVANCED_CAMERA_MODE_KEY, "Camera Mode", kCameraModeHelp, Apply::Live, kCameraModes,
      DcpSettings::AdvancedCamera},
     {Id::CameraZoom, Page::Display, ADVANCED_CAMERA_ZOOM_KEY, "Camera Zoom", kCameraZoomHelp, Apply::Live, kCameraZooms,
@@ -398,6 +406,9 @@ inline constexpr Setting kSettings[] = {
      Apply::Restart, kOffOn},
     {Id::AiCompanionCooking, Page::Gameplay, "ai_companion_cooking", "AI Companion Cooking",
      "Allow AI-controlled companions to prepare and serve food during cooking camps.", Apply::Live, kOffOn, DcpSettings::AiCompanionCooking},
+    {Id::StopCookingTimer, Page::Gameplay, "stop_cooking_timer", "Stop Cooking Timer",
+     "Stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown.", Apply::Live,
+     kOffOn, DcpSettings::StopCookingTimer},
     {Id::TrophyNotifications, Page::Trophies, "trophy_notifications", "Trophy Notifications",
      "Shows a notification with the trophy's icon, name and grade when you earn one.", Apply::Live, kOffOn},
     {Id::TrophyPosition, Page::Trophies, "trophy_notification_position", "Notification Position",
@@ -442,8 +453,11 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
         return std::string(DcpGraphics::DisplayModeKeys[size_t(std::clamp(v.display_mode.load(), 0,
                                                                           int(DcpGraphics::DisplayModeCount) - 1))]);
     case Id::VSync: return flag(v.vsync);
-    case Id::AspectRatio: return std::string(DcpGraphics::ParseAspectRatio(v.aspect_ratio).key);
+    case Id::AspectRatio:
+        return v.aspect_ratio == DcpGraphics::AutoAspectRatioKey ? std::string(DcpGraphics::AutoAspectRatioKey)
+                                                                : std::string(DcpGraphics::ParseAspectRatio(v.aspect_ratio).key);
     case Id::TrueUltrawide: return flag(v.true_ultrawide);
+    case Id::TrueAspectRatio: return flag(v.true_aspect_ratio);
     case Id::CameraMode: return advanced_camera_mode_key(v.camera_mode.load());
     case Id::CameraZoom: return advanced_camera_zoom_key(v.camera_zoom.load());
     case Id::Renderer:
@@ -478,6 +492,7 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
     case Id::UnlockLabyrinth: return flag(v.unlock_labyrinth);
     case Id::UnlockUltimateTower: return flag(v.unlock_ultimate_tower);
     case Id::AiCompanionCooking: return flag(v.ai_companion_cooking);
+    case Id::StopCookingTimer: return flag(v.stop_cooking_timer);
     case Id::TrophyNotifications: return flag(v.trophy_notifications);
     case Id::TrophyPosition:
         return std::string(dcp::trophies::notice::PositionKey(dcp::trophies::notice::Position(v.trophy_position.load())));
@@ -512,6 +527,20 @@ inline bool Available(const Setting& setting, const DcpSettings::Values& v) {
     return OnPlatform(setting.id) && (setting.feature == 0 || (v.features.load() & setting.feature) != 0);
 }
 
+// True Ultrawide and True Aspect Ratio are the same choice for wider and narrower shapes: one row, the chosen shape's;
+// 16:9 offers neither. `aspect_ratio` names a shape; Automatic is resolved first (ResolvedShape).
+inline bool FitsShape(Id id, std::string_view aspect_ratio) {
+    const DcpGraphics::AspectRatio& aspect = DcpGraphics::ParseAspectRatio(aspect_ratio);
+    if (id == Id::TrueAspectRatio) return DcpGraphics::NarrowerThanOriginal(aspect);
+    if (id == Id::TrueUltrawide) return DcpGraphics::WiderThanOriginal(aspect);
+    return true;
+}
+
+// The shape a Shown or saved aspect_ratio selects on the display the game is on.
+inline std::string_view ResolvedShape(std::string_view aspect_ratio, const DcpSettings::Values& v) {
+    return DcpGraphics::ResolveAspectRatio(aspect_ratio, v.display_width, v.display_height).key;
+}
+
 // What the video core and the window read each frame. Only called for Live settings.
 inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     const bool on = value == "1";
@@ -534,6 +563,7 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     case Id::MouseSensitivity: v.mouse_sensitivity = dcp_pointer_sensitivity_normalize(std::atoi(std::string(value).c_str())); break;
     case Id::EnableBossBattle: v.enable_boss_battle = on; break;
     case Id::AiCompanionCooking: v.ai_companion_cooking = on; break;
+    case Id::StopCookingTimer: v.stop_cooking_timer = on; break;
     case Id::CameraMode:
         v.camera_mode = advanced_camera_mode_or_default(advanced_camera_mode_from_key(std::string(value).c_str()));
         break;
@@ -553,6 +583,7 @@ inline void ApplyLive(DcpSettings::Values& v, Id id, std::string_view value) {
     }
     case Id::AspectRatio:
     case Id::TrueUltrawide:
+    case Id::TrueAspectRatio:
     case Id::Renderer:
     case Id::RenderResolution:
     case Id::TextureFiltering:
@@ -626,8 +657,10 @@ private:
         DcpSettings::Entries entries{{setting.key, std::string(value)}};
         if (setting.id == Id::AspectRatio) {
             const int height = values_.requested_height > 0 ? values_.requested_height.load() : kDefaultWindowHeight;
-            entries.emplace_back("window_width",
-                                 std::to_string(DcpGraphics::WindowWidthFor(height, DcpGraphics::ParseAspectRatio(value))));
+            entries.emplace_back(
+                "window_width",
+                std::to_string(DcpGraphics::WindowWidthFor(
+                    height, DcpGraphics::ResolveAspectRatio(value, values_.display_width, values_.display_height))));
         }
         return entries;
     }

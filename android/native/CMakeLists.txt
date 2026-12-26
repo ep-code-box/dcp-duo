@@ -26,6 +26,7 @@ add_library(dcp_android SHARED
     game_boot.c
     game_loader_check.c
     game_surface.cpp
+    screen_aspect.c
     install_benchmark.cpp
     install_session.cpp
     runtime_android.c
@@ -95,6 +96,7 @@ add_library(dcp_android SHARED
     ${root}/src/ai_cooking_hooks.c
     ${root}/src/ai_cooking_profiles.c
     ${root}/src/ai_cooking_recipes.c
+    ${root}/src/cooking_timer.c
     ${root}/src/boss_battle.c
     ${root}/src/boss_battle_campaign.c
     ${root}/src/boss_battle_hook.c

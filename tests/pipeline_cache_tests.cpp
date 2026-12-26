@@ -12,6 +12,7 @@
 
 #include "common/serdes.h"
 #include "video_core/pipeline_cache_policy.h"
+#include "private_temp.h"
 
 namespace {
 
@@ -349,6 +350,16 @@ void TestFailurePolicy() {
         }
     }
     CHECK(attempts == 2);
+
+    // One bounded line per failure for the bug report, whatever the driver text holds.
+    CHECK(FailureLine(1, FailureAction::RetryWithWarmUpPaused, "pipeline 0x1 (vs): failed: ErrorUnknown") ==
+          "Pipeline creation: failure 1 (game, retried with the warm-up paused): pipeline 0x1 (vs): failed: "
+          "ErrorUnknown");
+    CHECK(FailureLine(2, FailureAction::DropCachedEntry, "x").starts_with(
+        "Pipeline creation: failure 2 (warm-up, left to the game): "));
+    CHECK(FailureLine(3, FailureAction::Fatal, "a\nb\rc").ends_with("(game, fatal): a b c"));
+    CHECK(FailureLine(kMaxFailureLines, FailureAction::Fatal, std::string(4096, 'x')).size() < 400);
+    CHECK(FailureLine(kMaxFailureLines + 1, FailureAction::Fatal, "x").empty());
 }
 
 // H: six workers build in parallel; once serial is enabled and the parallel builds drained, no
@@ -419,6 +430,7 @@ void TestInterruptedWrite() {
 } // namespace
 
 int main() {
+    const PrivateTemp temp("dcp-pipeline-cache-tests");
     TestFirstAndSecondRun();
     TestStoreIdentity();
     TestDriverDependentData();

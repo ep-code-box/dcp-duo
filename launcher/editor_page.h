@@ -111,6 +111,7 @@ private:
     void DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& identity, std::optional<int> integrity);
     void ReloadIntegrity();
     std::optional<int> CharacterIntegrityOf(const CharacterView& persisted) const;
+    const char* UnknownHelpOf(const CharacterView* persisted) const;
     std::optional<int> SelectedIntegrity() const;
     std::optional<PixelBox> PreviewCrop(CharacterClass klass, int color);
     void DrawBaseColor(trg::Ui& ui, const CharacterView& character, CustomLook look);
@@ -197,9 +198,8 @@ private:
 
     std::optional<SaveEdit> edit_;
     // The persisted character integrity of the selected save, reloaded when the save is; an Apply updates it at once.
-    std::optional<CharacterIntegrityStore> integrity_store_;
+    std::vector<CharacterState> integrity_;
     std::optional<character_sync::CharacterIds> identities_;
-    SaveKey integrity_key_;
     std::function<void()> on_applied_;
     CustomStore custom_saved_;
     CustomStore custom_working_;

@@ -23,6 +23,7 @@
 #include "localization/ui_text.h"
 #include "runtime_cheats.h"
 #include "runtime_online_page.h"
+#include "private_temp.h"
 
 namespace fs = std::filesystem;
 
@@ -178,9 +179,10 @@ void TestSettingsTable() {
     for (const Setting& setting : kSettings) {
         restart += setting.apply == Apply::Restart;
     }
-    Check(restart == 14 && SettingOf(Id::TextureFiltering).apply == Apply::Restart &&
+    Check(restart == 15 && SettingOf(Id::TextureFiltering).apply == Apply::Restart &&
               SettingOf(Id::Renderer).apply == Apply::Restart && SettingOf(Id::RenderResolution).apply == Apply::Restart &&
               SettingOf(Id::AspectRatio).apply == Apply::Restart && SettingOf(Id::TrueUltrawide).apply == Apply::Restart &&
+              SettingOf(Id::TrueAspectRatio).apply == Apply::Restart &&
               SettingOf(Id::VoiceLanguage).apply == Apply::Restart &&
               SettingOf(Id::FrameRate).apply == Apply::Restart && SettingOf(Id::SkipIntro).apply == Apply::Restart &&
               SettingOf(Id::JapaneseMenuButtons).apply == Apply::Restart &&
@@ -643,6 +645,51 @@ void TestAiCompanionCooking(const fs::path& folder) {
           "the loader seeds AI Companion Cooking from the file");
 }
 
+void TestStopCookingTimer(const fs::path& folder) {
+    using namespace DcpOptions;
+    size_t timer = 0, cooking = 0, position = 0;
+    for (const Setting& setting : kSettings) {
+        if (setting.page != Page::Gameplay) continue;
+        timer = setting.id == Id::StopCookingTimer ? position : timer;
+        cooking = setting.id == Id::AiCompanionCooking ? position : cooking;
+        ++position;
+    }
+    const Setting& setting = SettingOf(Id::StopCookingTimer);
+    Check(timer == cooking + 1 && setting.apply == Apply::Live && setting.choices.size() == 2 &&
+              std::string(setting.choices[0].value) == "0" && std::string(setting.choices[1].value) == "1" &&
+              std::string(setting.key) == "stop_cooking_timer" && setting.feature == DcpSettings::StopCookingTimer &&
+              std::string(setting.label) == "Stop Cooking Timer" &&
+              std::string(setting.help) ==
+                  "Stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown.",
+          "Stop Cooking Timer is one live Off/On Gameplay row after AI Companion Cooking");
+    for (const Setting& other : kSettings)
+        Check(other.id == Id::StopCookingTimer || std::string(other.key) != "stop_cooking_timer", "the row is not duplicated");
+    Check(Current(DcpSettings::Values{}, Id::StopCookingTimer) == "0", "Stop Cooking Timer is Off by default");
+    Check(Contains(Source("launcher/settings.cpp"), "{kStopCookingTimerKey, \"0\"}"), "the launcher default is Off");
+
+    const fs::path file = folder / "stop_cooking_timer.ini";
+    WriteFile(file, "stop_cooking_timer = 1\n");
+    DcpSettings::Load(file.string());
+    DcpSettings::Values& live = DcpSettings::Get();
+    Check(live.stop_cooking_timer, "the saved launcher value seeds F1");
+    Options options(live);
+    const Outcome outcome = options.Choose(Id::StopCookingTimer, "0");
+    Check(outcome.changed && outcome.saved && !live.stop_cooking_timer && !options.Pending(Id::StopCookingTimer),
+          "Off takes effect without a restart");
+    const std::string menu = Source("gpu/shim/dcp_options_menu.cpp");
+    const size_t change = menu.find("outcome.changed && id == DcpOptions::Id::StopCookingTimer");
+    Check(change != std::string::npos && menu.find("cooking_timer_set_enabled(", change) < change + 160,
+          "F1 tells the game when Stop Cooking Timer changes");
+    Check(Contains(Source("src/loader.c"), "cooking_timer_set_enabled(dcp_stop_cooking_timer(settings_file));"),
+          "the loader seeds Stop Cooking Timer from the file");
+    const std::string launcher = Source("launcher/launcher.cpp");
+    const size_t ai_row = launcher.find("\"AI Companion Cooking\"");
+    Check(ai_row != std::string::npos && launcher.find("\"Stop Cooking Timer\"", ai_row) != std::string::npos,
+          "the launcher's Gameplay page offers it after AI Companion Cooking");
+    Check(Contains(Source("launcher/localization/pt_br_ui_text.cpp"), "Stop Cooking Timer\tParar cronômetro do cooking"),
+          "the launcher text is translated");
+}
+
 void TestTrophyNotifications(const fs::path& folder) {
     using namespace DcpOptions;
     namespace notice = dcp::trophies::notice;
@@ -1061,10 +1108,12 @@ void TestRenderShapeRows(const fs::path& folder) {
                   Contains(resolution_source, "{\"" + std::string(choice.value) + "\", \"" + std::string(choice.label) + "\","),
               "every render resolution choice is one the launcher lists, with its name");
     }
-    Check(SettingOf(Id::AspectRatio).choices.size() == DcpGraphics::AspectRatios.size(),
-          "Aspect Ratio offers the launcher's shapes");
+    Check(SettingOf(Id::AspectRatio).choices.size() == DcpGraphics::AspectRatios.size() + 1 &&
+              SettingOf(Id::AspectRatio).choices[0].value == DcpGraphics::AutoAspectRatioKey &&
+              std::string_view(SettingOf(Id::AspectRatio).choices[0].label) == "Automatic (Match Display)",
+          "Aspect Ratio offers Automatic first, then the launcher's shapes");
     index = 0;
-    for (const Choice& choice : SettingOf(Id::AspectRatio).choices) {
+    for (const Choice& choice : SettingOf(Id::AspectRatio).choices.subspan(1)) {
         const DcpGraphics::AspectRatio& aspect = DcpGraphics::AspectRatios[index++];
         Check(choice.value == aspect.key &&
                   Contains(resolution_source, "{\"" + std::string(choice.value) + "\", \"" + std::string(choice.label) + "\", " +
@@ -1087,6 +1136,45 @@ void TestRenderShapeRows(const fs::path& folder) {
               !DcpGraphics::WiderThanOriginal(DcpGraphics::ParseAspectRatio("16:10")) &&
               !DcpGraphics::WiderThanOriginal(DcpGraphics::ParseAspectRatio("4:3")),
           "True Ultrawide applies to the shapes wider than 16:9");
+    for (const DcpGraphics::AspectRatio& aspect : DcpGraphics::AspectRatios) {
+        const bool narrow = aspect.key == "16:10" || aspect.key == "4:3" || aspect.key == "5:4";
+        Check(DcpGraphics::NarrowerThanOriginal(aspect) == narrow, "True Aspect Ratio applies to the shapes narrower than 16:9");
+        const bool wide = aspect.key == "21:9" || aspect.key == "32:9";
+        Check(FitsShape(Id::TrueAspectRatio, aspect.key) == narrow && FitsShape(Id::TrueUltrawide, aspect.key) == wide,
+              "a narrow shape offers True Aspect Ratio, a wide one True Ultrawide, 16:9 neither");
+        Check(FitsShape(Id::AspectRatio, aspect.key) && FitsShape(Id::CameraZoom, aspect.key), "the other rows fit every shape");
+    }
+    Check(!FitsShape(Id::TrueAspectRatio, "2:1") && !FitsShape(Id::TrueUltrawide, "2:1"), "an unknown shape is 16:9");
+
+    struct Screen {
+        int width, height;
+        std::string_view shape;
+        int window_width;
+    };
+    const Screen screens[] = {{1920, 1080, "16:9", 1920}, {1280, 800, "16:10", 1728}, {1024, 768, "4:3", 1440},
+                              {1280, 1024, "5:4", 1350},  {3440, 1440, "21:9", 2520}, {5120, 1440, "32:9", 3840},
+                              {0, 0, "16:9", 1920}};
+    for (const Screen& screen : screens) {
+        DcpSettings::Values display;
+        display.display_width = screen.width;
+        display.display_height = screen.height;
+        Check(ResolvedShape("auto", display) == screen.shape && ResolvedShape(screen.shape, display) == screen.shape,
+              "Automatic is the display's shape and a named shape is itself");
+        Check(ResolvedShape("21:9", display) == "21:9" && ResolvedShape("16:9", display) == "16:9",
+              "a fixed shape ignores the display");
+        const bool narrow = DcpGraphics::NarrowerThanOriginal(DcpGraphics::ParseAspectRatio(screen.shape));
+        const bool wide = DcpGraphics::WiderThanOriginal(DcpGraphics::ParseAspectRatio(screen.shape));
+        Check(FitsShape(Id::TrueAspectRatio, ResolvedShape("auto", display)) == narrow &&
+                  FitsShape(Id::TrueUltrawide, ResolvedShape("auto", display)) == wide,
+              "the rows follow the resolved shape under Automatic");
+    }
+    Check(Contains(Source("launcher/launcher.cpp"),
+                   "\"Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay \"\n"
+                   "    \"16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.\";") &&
+              std::string_view(SettingOf(Id::TrueAspectRatio).help) ==
+                  "Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay "
+                  "16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.",
+          "True Aspect Ratio reads the same here and in the launcher");
     Check(DcpGraphics::ParseRenderResolution("8K") == "native" && DcpGraphics::ParseAspectRatio("2:1").key == "16:9",
           "an unknown resolution or shape is the original one");
 
@@ -1096,7 +1184,8 @@ void TestRenderShapeRows(const fs::path& folder) {
     DcpSettings::Values& live = DcpSettings::Get();
     Options options(live);
     Check(options.Shown(Id::AspectRatio) == "16:9" && options.Shown(Id::RenderResolution) == "native" &&
-              options.Shown(Id::TrueUltrawide) == "0" && options.Shown(Id::VoiceLanguage) == "default",
+              options.Shown(Id::TrueUltrawide) == "0" && options.Shown(Id::TrueAspectRatio) == "0" &&
+              options.Shown(Id::VoiceLanguage) == "default",
           "the new rows start at the launcher's defaults");
 
     const Outcome outcome = options.Choose(Id::AspectRatio, "21:9");
@@ -1126,12 +1215,73 @@ void TestRenderShapeRows(const fs::path& folder) {
     Check(!options.Pending(Id::AspectRatio) && Contains(text, "aspect_ratio = 16:9\n") && Contains(text, "window_width = 1920\n"),
           "going back to the running shape clears the wait and restores the width");
 
+    // Automatic is a saved choice of its own: the window width follows the display it resolves on, a restart reads it
+    // back as Automatic, and True Aspect Ratio starts On until the user chooses.
+    for (const Screen& screen : screens) {
+        live.display_width = screen.width;
+        live.display_height = screen.height;
+        options.Choose(Id::AspectRatio, "auto");
+        text = ReadAll(file);
+        DcpSettings::Values automatic;
+        Check(options.Shown(Id::AspectRatio) == "auto" && Contains(text, "aspect_ratio = auto\n") &&
+                  Contains(text, "window_width = " + std::to_string(screen.window_width) + "\n") &&
+                  DcpSettings::Read(file.string(), automatic) && automatic.aspect_ratio == "auto",
+              "Automatic saves as auto with the width of the shape it resolves to");
+        options.Choose(Id::AspectRatio, "16:9");
+    }
+    live.display_width = live.display_height = 0;
+    options.Choose(Id::AspectRatio, "auto");
+    DcpSettings::Values automatic_defaults;
+    Check(DcpSettings::Read(file.string(), automatic_defaults) && automatic_defaults.true_aspect_ratio,
+          "True Aspect Ratio is On under Automatic until it is chosen");
+    WriteFile(folder / "automatic_off.ini", "aspect_ratio = auto\ntrue_aspect_ratio = 0\n");
+    DcpSettings::Values automatic_off;
+    Check(DcpSettings::Read((folder / "automatic_off.ini").string(), automatic_off) && !automatic_off.true_aspect_ratio &&
+              automatic_off.aspect_ratio == "auto",
+          "turning it Off under Automatic is kept");
+    WriteFile(folder / "automatic_wide.ini", "aspect_ratio = auto\ntrue_ultrawide = 1\n");
+    DcpSettings::Values automatic_wide;
+    Check(DcpSettings::Read((folder / "automatic_wide.ini").string(), automatic_wide) && automatic_wide.true_ultrawide,
+          "True Ultrawide keeps its saved value under Automatic");
+    Check(Current(automatic_off, Id::AspectRatio) == "auto" && Current(DcpSettings::Values{}, Id::AspectRatio) == "16:9",
+          "the menu shows Automatic when it is saved and 16:9 Original by default");
+    options.Choose(Id::AspectRatio, "16:9");
+    // Controller navigation: the last shape steps on to Automatic and Automatic steps back to the last shape.
+    Check(options.Step(Id::AspectRatio, 1).changed && options.Shown(Id::AspectRatio) == "16:10" &&
+              options.Step(Id::AspectRatio, -1).changed && options.Shown(Id::AspectRatio) == "16:9" &&
+              options.Step(Id::AspectRatio, -1).changed && options.Shown(Id::AspectRatio) == "auto" &&
+              options.Step(Id::AspectRatio, 1).changed && options.Shown(Id::AspectRatio) == "16:9",
+          "the controller steps through Automatic and the shapes");
+    options.Choose(Id::AspectRatio, "auto");
+    Check(options.Cycle(Id::AspectRatio).changed && options.Shown(Id::AspectRatio) == "16:9",
+          "cycling leaves Automatic for the first shape");
+    options.Choose(Id::AspectRatio, "5:4");
+    Check(options.Cycle(Id::AspectRatio).changed && options.Shown(Id::AspectRatio) == "auto",
+          "cycling past the last shape returns to Automatic");
+    options.Choose(Id::AspectRatio, "16:9");
+
+    options.Choose(Id::AspectRatio, "4:3");
+    Check(options.Choose(Id::TrueAspectRatio, "1").saved && options.Pending(Id::TrueAspectRatio) && !live.true_aspect_ratio,
+          "True Aspect Ratio waits for the restart");
+    text = ReadAll(file);
+    DcpSettings::Values narrow;
+    Check(Contains(text, "aspect_ratio = 4:3\n") && Contains(text, "window_width = 1440\n") &&
+              Contains(text, "true_aspect_ratio = 1\n") && Contains(text, "true_ultrawide = 1\n") &&
+              DcpSettings::Read(file.string(), narrow) && narrow.true_aspect_ratio && narrow.true_ultrawide &&
+              narrow.aspect_ratio == "4:3",
+          "it is saved beside True Ultrawide, which keeps its own value");
+    const fs::path before = folder / "before_true_aspect.ini";
+    WriteFile(before, "aspect_ratio = 4:3\ntrue_ultrawide = 1\n");
+    DcpSettings::Values older;
+    Check(DcpSettings::Read(before.string(), older) && !older.true_aspect_ratio && older.true_ultrawide,
+          "settings saved before it existed keep their picture");
+
     DcpSettings::Values untouched;
-    for (const Id id : {Id::AspectRatio, Id::RenderResolution, Id::TrueUltrawide, Id::VoiceLanguage}) {
+    for (const Id id : {Id::AspectRatio, Id::RenderResolution, Id::TrueUltrawide, Id::TrueAspectRatio, Id::VoiceLanguage}) {
         ApplyLive(untouched, id, id == Id::AspectRatio ? "21:9" : id == Id::RenderResolution ? "4K" : id == Id::VoiceLanguage ? "english" : "1");
     }
     Check(untouched.aspect_ratio == "16:9" && untouched.render_resolution == "native" && !untouched.true_ultrawide &&
-              untouched.voice_language == -1,
+              !untouched.true_aspect_ratio && untouched.voice_language == -1,
           "nothing applies them live");
 
     // The replaced Japanese NPC Voices: while voice_language is absent, its On shows as Japanese and its Off as Game
@@ -1164,8 +1314,9 @@ void TestBuildFeatureRows() {
     DcpSettings::Values none;
     none.features = 0;
     DcpSettings::Values all;
-    const Id gated[] = {Id::AspectRatio,   Id::RenderResolution, Id::TrueUltrawide, Id::VoiceLanguage, Id::UnlockGallery,
-                        Id::EnableBossBattle, Id::CameraMode,     Id::CameraZoom,    Id::AiCompanionCooking};
+    const Id gated[] = {Id::AspectRatio,   Id::RenderResolution, Id::TrueUltrawide, Id::TrueAspectRatio, Id::VoiceLanguage, Id::UnlockGallery,
+                        Id::EnableBossBattle, Id::CameraMode,     Id::CameraZoom,    Id::AiCompanionCooking,
+                        Id::StopCookingTimer};
     for (const Setting& setting : kSettings) {
         const bool is_gated = std::find(std::begin(gated), std::end(gated), setting.id) != std::end(gated);
         Check(Available(setting, all), "a build with every feature offers every row");
@@ -1175,6 +1326,7 @@ void TestBuildFeatureRows() {
     resolution_only.features = DcpSettings::RenderResolution;
     Check(Available(SettingOf(Id::RenderResolution), resolution_only) && Available(SettingOf(Id::AspectRatio), resolution_only) &&
               !Available(SettingOf(Id::TrueUltrawide), resolution_only) &&
+              !Available(SettingOf(Id::TrueAspectRatio), resolution_only) &&
               !Available(SettingOf(Id::VoiceLanguage), resolution_only),
           "each feature opens its own rows");
 
@@ -1182,7 +1334,7 @@ void TestBuildFeatureRows() {
     for (const char* feature : {"DCP_GPU_FEATURE_RENDER_RESOLUTION", "DCP_GPU_FEATURE_TRUE_ULTRAWIDE",
                                 "DCP_GPU_FEATURE_VOICE_LANGUAGE", "DCP_GPU_FEATURE_UNLOCK_GALLERY",
                                 "DCP_GPU_FEATURE_BOSS_BATTLE", "DCP_GPU_FEATURE_ADVANCED_CAMERA",
-                                "DCP_GPU_FEATURE_AI_COMPANION_COOKING"}) {
+                                "DCP_GPU_FEATURE_AI_COMPANION_COOKING", "DCP_GPU_FEATURE_STOP_COOKING_TIMER"}) {
         Check(Contains(loader, feature) && Contains(Source("src/dcpgpu.h"), feature), "the loader reports every feature");
     }
     Check(Contains(loader, "dcp_voice_language_resources(app0,DCP_VOICE_ENGLISH) || dcp_voice_language_resources(app0,DCP_VOICE_JAPANESE)"),
@@ -1786,6 +1938,7 @@ void TestNoBuildIdentity() {
 } // namespace
 
 int main() {
+    const PrivateTemp temp("dcp-options-menu-tests");
     TestChord();
     TestToggleAndMutualExclusion();
     TestCloseGate();
@@ -1806,6 +1959,7 @@ int main() {
     TestMouseControls(folder);
     TestEnableBossBattle(folder);
     TestAiCompanionCooking(folder);
+    TestStopCookingTimer(folder);
     TestEndgameUnlocks(folder);
     TestLauncherParity();
     TestRendererRow(folder);

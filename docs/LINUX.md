@@ -40,7 +40,9 @@ The release environment is the WSL2 distribution `UbuntuBuild` (Ubuntu 20.04, gl
 provisioned once for all of them (`ub-doctor` checks it). A PC that has it needs nothing below: do not run `ci-deps.sh`
 on it. The Linux scripts enter `ub-run --project dcp` themselves (`--config release` for packaging, `--config test` for
 the tests), so each build has its own work directory, `/var/lib/ubuntu-build/work/dcp/<config>`, and a private `TMPDIR`;
-`DCP_WSL_BUILD_DIR` still overrides it.
+`DCP_WSL_BUILD_DIR` still overrides it. There `tools/build.sh` run from a checkout builds in
+`<work directory>/build/cmake/linux-checkout` instead of the checkout's `build/cmake/linux`. A build tree made by another
+distribution, CMake, compiler or glibc is refused and left untouched; `tools/build.sh --clean` deletes and rebuilds it.
 
 To make an equivalent environment on another PC, import the Ubuntu 20.04.5 base image
 (`ubuntu-base-20.04.5-base-amd64.tar.gz` from https://cdimage.ubuntu.com/ubuntu-base/releases/20.04/release/, SHA-256
@@ -89,7 +91,7 @@ Linux offers every Windows feature except **Allow overlay programs**. Where the 
 | **Allow overlay programs** starts the game as a process of its own so overlay DLLs attach to a clean process | not offered: Linux overlays are Vulkan layers and `LD_PRELOAD` libraries that attach to every process the same way, and no Linux overlay crash has been reported |
 
 Everything else (display mode, F11, the Exit Game shortcuts F9 and L1 + R1 + Options, window size, monitor and graphics card selection, VSync, render resolutions,
-the Frame rate option, Experimental True Ultrawide, SMAA, texture filtering, FSR 1 and RCAS, the experimental AMD water workaround,
+the Frame rate option, Experimental True Ultrawide, True Aspect Ratio (16:10 on the Steam Deck), SMAA, texture filtering, FSR 1 and RCAS, the experimental AMD water workaround,
 the processor check, BMI1 emulation and the LZCNT rewrite, Online Play (Friends, rooms, the connection test, the cheat
 lock, the System type on player cards), the Story and Tutorial Skip Offers, the Menu & Subtitles languages, F2 frame
 rate and F3 Ping readouts, the in-game overlays, controller and keyboard input, saves,

@@ -309,6 +309,7 @@ target_compile_options(dcp-update-network-tests PRIVATE -Wall -Wextra)
 # Focused tests of the Bug Report page's logic, on synthetic logs in temporary folders: no window, no network.
 add_executable(dcp-incident-tests EXCLUDE_FROM_ALL ../tests/incident_tests.cpp)
 target_compile_definitions(dcp-incident-tests PRIVATE DCP_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_include_directories(dcp-incident-tests PRIVATE ../gpu/shim ../gpu/shadps4)
 target_link_libraries(dcp-incident-tests PRIVATE dcp_launcher_core)
 set_target_properties(dcp-incident-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-incident-tests PRIVATE -Wall -Wextra)
@@ -383,7 +384,8 @@ set_target_properties(dcp-appearance-online-tests PROPERTIES CXX_STANDARD 20 CXX
 target_compile_options(dcp-appearance-online-tests PRIVATE -Wall -Wextra)
 
 # Character Integrity: online_integrity.dat, the Editor classification and the character_overrides.dat backfill.
-add_executable(dcp-character-integrity-tests EXCLUDE_FROM_ALL ../tests/character_integrity_tests.cpp ../tests/cxx_exception_capture.cpp)
+add_executable(dcp-character-integrity-tests EXCLUDE_FROM_ALL ../tests/character_integrity_tests.cpp ../tests/cxx_exception_capture.cpp
+    ../src/boss_battle_telemetry.c ../src/boss_battle_telemetry_sender.cpp)
 target_link_libraries(dcp-character-integrity-tests PRIVATE dcp_launcher_core)
 set_target_properties(dcp-character-integrity-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(dcp-character-integrity-tests PRIVATE -Wall -Wextra)

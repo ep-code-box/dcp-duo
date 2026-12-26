@@ -585,7 +585,7 @@ rankings come from Online Play (Leaderboards below), with their own consent per 
   tick, or a cheat, multiplier or F10 action that changed a value during the session (the same sink that marks saves).
   A flag never clears, so turning a cheat off before the win does not make the attempt eligible. The Boss Battle copy is
   never marked and the campaign save is only marked by its own existing rule. Appearance, accessibility, frame rate,
-  resolution, Ultrawide, renderer and presentation options are not considered. Eligible means: save clean (0), nothing
+  resolution, aspect ratio, Ultrawide, renderer and presentation options are not considered. Eligible means: save clean (0), nothing
   during the attempt, and for a win a time of the current timing version that the wall clock allows (a fight cannot
   take longer in game time than in real time, with 5% and 2 s of slack). Unknown integrity is never eligible. A
   cooperative fight is eligible only when every player reported it and every report was eligible. Ineligible results
@@ -683,15 +683,27 @@ stage ends. The stage tracker needs the Boss Battle scene hook, located on six b
   difficulty and its integrity over every copy. Never the save, inventory, equipment, stats or a path.
 - *Identity.* The port assigns each character a persistent ID in `user/character_lineage.json`. The file records save
   origins, observed characters and the exact copies captured by backup and import. The game's native identity block can
-  repeat even across DATA slots. Names, levels and roster order have no part in assigning IDs. A confirmed copy shares its
-  ID and integrity. A replacement with uncertain origin starts a separate history. Keep this file with your save backups.
+  repeat even across DATA slots. Names, levels and roster order have no part in assigning IDs. Saving to another DATA slot
+  gives each copied record an ID of its own, for its looks and stat overrides, linked to the character it was copied from
+  (`copies`). Integrity, the Leaderboards and Combat Statistics use that character, so it counts once. A copy is confirmed
+  by the same playthrough, by an identical record, by another identical character in the two DATA slots, or by a game
+  identity that says it was created in another DATA slot. The AI companions name a playthrough (`slots`): a New Game draws
+  28 of them at random and numbers its characters from 1 again, so its first character has the game identity of the one it
+  replaces and still gets an ID of its own. An older save of the same playthrough, imported or put back by hand, keeps its
+  IDs. The companions are replaced as the game goes on, so the file also keeps the ones each DATA slot had before. When a
+  DATA slot holds a campaign that started over but has been played for more than two hours, it can be a New Game or an old
+  save put back: the exact bytes the launcher archived keep their IDs, and anything else gets new IDs with a note of the
+  character it may be (`doubts`). Such a character reads Unknown while the other one has marks. A replacement with uncertain
+  origin starts a separate history. Copies made before this version are linked the first time the save is read. Keep this file with your save backups:
+  without it the marks in `online_integrity.dat` no longer say which character they are for, so every character that save
+  holds reads Unknown. Characters created later, and saves without marks, stay Clean.
 - *Gold.* Gold belongs to a DATA slot of a save (`kDataSlotGoldOffset`, one balance shared by its 16 characters), never to
   a character, and is never multiplied by them. **Gold Held** is the largest balance among the DATA slots, holding at least
   one character, of the saves whose flags are 0 (clean). Without a clean save the largest balance is sent with its flags,
   so it never ranks and a previously ranked balance leaves the board. It is the account's current balance as last synced:
   spending lowers it, and the board follows. All Time only; no weekly or monthly history is invented. The lobby keeps
   one Gold Held record per account, and its cheat and Editor flags only grow, as a character's do: a later snapshot that
-  reports the balance clean or unknown (a lost or reset `online_integrity.dat`) never takes them back, and a snapshot
+  reports the balance clean or unknown (every local integrity file lost or reset) never takes them back, and a snapshot
   without gold hides a flagged record without forgetting its flags. Unknown with no flags recorded becomes clean on a
   later clean report. These flags hold back the Gold Held record only, never the account's characters.
 - *Body.* `leaderboards.characters`: `format` 2, `characters` (up to 64: `id`, `name`, `class`, `level`, `difficulty` when
@@ -731,7 +743,7 @@ Editor changes and unknown integrity keep a result off the competitive boards. T
 on the lobby, whatever `CLEAN_ONLINE_REQUIRED` says (Character integrity below): a player with cheats or an edited save may still
 play online where the lobby allows it and read the boards while taking part, and none of their results ranks. The shared
 trophy collection stays apart from the clean competitive boards; cosmetic changes, graphics, accessibility,
-Vulkan, resolution, Ultrawide and Native 120 FPS do not. Native High Refresh Rate wins count but their Boss Battle times do
+Vulkan, resolution, aspect ratio, Ultrawide and Native 120 FPS do not. Native High Refresh Rate wins count but their Boss Battle times do
 not rank until that timing is confirmed in a real fight. Integrity flags are a signal from official clients, not
 tamper-proof anti-cheat.
 
@@ -745,7 +757,7 @@ HP a locally controlled human character lost. Barrels, boxes, traps, captives an
 credit nobody. Healing Done is not tracked: the game restores HP on paths that do not say who
 healed. Damage over time from status effects is not seen.
 An adventure is one stage, solo, local co-op or online: it closes at the stage's end act (cleared, game over or left), or
-on reaching town or the title without one. Combat counts what was done, not a win: a stage left or lost still records
+on reaching town or the title without one. Each floor of the Labyrinth of Chaos and the Tower of Mirages is a stage. Combat counts what was done, not a win: a stage left or lost still records
 its damage, hits and defeats, while Stages Cleared and Boss Battle wins keep needing their own results. The host applies
 the enemies' damage for the whole online party: it counts the hits of its own seats itself and sends each guest's
 cumulative totals to the guest through the room's private internal attribute `0x7f05` every 5 seconds and once more when
@@ -758,11 +770,13 @@ An old host that does not send `0x7f05` leaves its guests' dealt totals at
 zero; the guest's local record is kept, but its competitive result is not published (the log says the host's combat
 results are unavailable). The lobby sends the attribute only to clients that declare `combat_room` support. The host starts a record for every remote seat, so a guest
 that deals no damage still gets an authoritative zero; a guest whose own seat never appears in the snapshot is left
-unpublished the same way. A character whose identity cannot be resolved uniquely is skipped. The other characters in the
+unpublished the same way. A character the save does not name yet, or whose identity cannot be told from another's for now,
+keeps its totals aside until a save of its campaign names it (Character integrity, below). The other characters in the
 adventure keep their local records and are ranked according to their own eligibility:
 its totals are sent when publishing is on, no cheat was on or used during the adventure, and that character's own
 integrity is clean. The batch id is the adventure's, so a retry, a reconnection or a recovered checkpoint is accepted
-once. The game log always carries `Combat Statistics:` lines: the start with the mode and whether this PC is host or
+once. The character snapshot is sent before the batch, since the lobby judges a batch by the characters it last received.
+The game log always carries `Combat Statistics:` lines: the start with the mode and whether this PC is host or
 guest, a snapshot every 15 seconds while the totals change, the remote results sent or applied as they change, the end
 with the outcome and each character's seat, integrity and verdict, and each batch queued, sent, accepted or refused.
 Combat records publish under the same Leaderboards notice and Leaderboard Participation as every other board; there is no
@@ -870,7 +884,8 @@ one: its target and zoom still arrive from the host, the shared-camera clamp sti
 and enemies, map records and the off-screen tests still use it, so a player's camera choice cannot change what another
 PC simulates. Follow Player follows the one character this PC controls (as host or client); Character integrity,
 cheat detection, Combat Statistics, Boss Battle and the Leaderboards treat it as the visual setting it is, like True
-Ultrawide. A wider zoom shows more of the stage than the game's own view, as True Ultrawide does at 21:9 and 32:9.
+Ultrawide. A wider zoom shows more of the stage than the game's own view, as True Ultrawide does at 21:9 and 32:9 and
+True Aspect Ratio above and below at 16:10, 4:3 and 5:4.
 
 ### Character integrity
 
@@ -892,17 +907,84 @@ ally's or an enemy's gain (Infinite Ally Health and Mana) marks no save; it stil
 whose character is not in the saved file yet (a new character, or a save being written) is kept under that character's game
 identity, and becomes its own once the game saves it; no other character is touched. When the game cannot tell which
 character gained, the shared scope is marked unresolved, and every character of that save without marks of its own reads
-Unknown Character Integrity until the game next writes that save; from then on the mark is kept on each character the save
-held, and characters created later are not reached by it. An unresolved mark left by an earlier version is narrowed the same
-way the first time the launcher or the game reads every save with their character IDs; when the save or the IDs cannot be
-read, it stays on the whole save. A copy of a character the mark may have reached reads Unknown too. These characters stay
-Unknown: the mark does not say which of them gained, so none is proven clean, and none is counted as a cheat. When the game identity names several characters of the save (a copied DATA slot),
-only those characters are marked unresolved and read unknown; the save keeps the cheat, and the file becomes version 3.
+Unknown Character Integrity until the game writes that save with a character played since; from then on the mark is kept
+on the characters played since, and no other one is reached by it. `user/online_integrity_pending.json` holds what the save
+was before the cheat, to compare them. When the game closes without such a save, the next start keeps the cheat for the
+save and drops it from the characters. Without that file the mark is kept on every character the save held. A cheat the file
+could not take is tried again at the next save.
+That comparison is only for a cheat used while the campaign in memory is not known. Otherwise the game's own working data
+says which campaign is being played (its companions, DATA slot and play time), and each loaded game or New Game has an
+identity of its own for as long as it runs. A cheat marks its character when it takes effect if that campaign's DATA slot
+already holds the character. If not (a New Game before its first save, a character just created), the cheat waits in
+`user/online_integrity_pending.json` with the campaign that earned it and goes to the character its first save, or Save As,
+creates. It never marks the character the New Game replaces. Another campaign, or closing the game without saving, drops it.
+When the campaign is known but the character is not, only the characters that can be the one read Unknown: the local players,
+or the characters the campaign saves. Combat totals of a character with no save wait the same way in
+`user/combat_statistics_waiting.json`, outside the local records. Neither file is ever sent: the lobby receives a batch only
+once the save names its character, with one batch id however often the delivery is repeated. The stage's own result (the
+Stages Cleared board) waits beside them in `user/stage_results_waiting.json`, at most 64, for the online account it was
+played with, and is sent once, under the id it already had, with the integrity of the character the save names. Only a
+result that no cheat touched is kept; a cheat during the stage already makes it unranked when it ends. A result is kept
+once per id, per account (another account's results wait for it) and per campaign: it is never given to a character of a
+campaign the save does not name it in. When no character can be told anymore it is sent with unknown integrity and does not
+rank; results older than 13 days are dropped; with sharing or Leaderboard Participation off the file is discarded. The file
+is written atomically under a lock; an unreadable file is moved to `stage_results_waiting.json.bad` (`.bad1`, ...) and a
+newer one is left alone. `combat_statistics_waiting.json` follows the same file rules. A result leaves the file only after the delivery queue holds it on disk. A game killed in the middle of
+a stage loses that stage's totals of a character that was never saved. Characters an unresolved mark of this version covers,
+and their copies, stay
+Unknown: the mark does not say which of them gained, so none is proven clean, and none is counted as a cheat. When the game identity names several characters of the save
+that are not confirmed copies of one, only those characters are marked unresolved and read unknown; the save keeps the cheat.
+
+*When marks are written.* The gameplay code that detects a cheat only records it in memory, where it counts at once in every
+integrity this process reads; a thread of its own writes it to `online_integrity.dat`. While a mark is not in the file yet
+no character snapshot is sent and no waiting result is resolved, so nothing goes out as Clean in between. A write that
+fails is tried again, and once more when the game saves and when the process ends in an orderly way. A stage result that
+`stage_results_waiting.json` cannot take because the file is busy or could not be written stays in memory, at most 16, and
+is tried again; one that can never be kept is sent without a character, does not rank, and the log says why. A crash or a
+killed process loses only what was recorded in the last moments before it.
+
+*Recovery of earlier marks.* Up to version 2.1.0 a cheat whose character was not known was kept on the whole save, or on
+every character it held, although at most one of them used it. Those files (versions 1 to 4) are recovered once, the first
+time the launcher reads them or the game starts, without a connection: a character whose only mark is that collective one is
+eligible again and reads Clean Character from then on. This is a product decision, not a proof that it never cheated, so
+the technical history stays: the character and the save keep a recovered flag (`kIntegrityRecovered`), the save keeps the
+cheat for Gold Held, and an older file (versions 1 to 4) is copied to `online_integrity.dat.v<version>.bak` before the new
+one replaces it: the copy is written atomically, never replaces another file (a different earlier copy makes
+`.v<version>.1.bak`, up to `.7`; a file this version itself wrote needs only its first copy), and when it cannot be made the file is not replaced: no new mark could be written
+either, so every character reads Unknown until it can, and results waiting for their character keep waiting. The file version decides, never the bits alone, since this version records the same bits for a cheat it cannot
+attribute now. Not recovered: a proven cheat or Editor mark, a cheat still waiting for the save, a cheat one of the
+characters sharing a game identity received, marks whose character ledger was lost, a damaged or newer file, and any flag
+the lobby was already sent. The recovery is written atomically under the file's lock; when the lock is held it is applied to
+what is read and written by the next reader. A new cheat or Editor change marks the character as before, and the lobby
+ranks what a recovered character does from its next snapshot on. Results the lobby received while the character was unknown
+stay unranked: it keeps only their id and a count.
+
+Every write of `online_integrity.dat` also writes `online_integrity.dat.last` first, the marks as last written; when the
+main file then cannot be written, the previous `.last` is put back. The main file is always read together with it, whatever
+its version. Marks that an older file put back by a restore, a manual copy of a backup or an old `.bak` lacks are added
+back and the file is rewritten, so a character that got a cheat or Editor mark after the recovery is not recovered a second
+time, and a later ambiguous cheat keeps the character unknown. A missing main file is read from `.last` the same way. A
+damaged main file stays damaged: every character reads unknown. A `.last` that cannot be read, or that a newer version
+wrote, also reads every character as unknown, and so does a damaged one without its main file; next to a good main file a
+damaged `.last` is ignored. It cannot help when every local copy is gone, when the old file comes back together with an old
+`.last`, or when `.last` is damaged; in those cases only the lobby still remembers the mark, and it never lowers one.
+
+An unknown character says why in the launcher: undetermined history, an identity awaiting the next save, an integrity file
+that is damaged, one that could not be read now, or one written by a newer version. The game log, and the session facts of a bug report, carry
+`Character integrity: store` (version, proven, recovered, undetermined and waiting marks, and the migration),
+`Leaderboards: character integrity:` and each character Combat Statistics could not identify yet or identified later.
+
 A character with no marks whose game identity another character of the same save shares, and that character has marks,
-reads unknown too: the two cannot be told apart. Unknown is kept for these, for an integrity file that cannot be read or
-is newer, and for a version 1 mark not migrated yet; never for a character only because it is older than this system.
-Within a DATA slot a repeated game identity still names one character, so copying a DATA slot keeps the originals'
-persistent IDs and marks; the copies start their own. The lobby never takes back a cheat or Editor flag it was sent for a
+reads unknown too: the two cannot be told apart. They can when their playthroughs differ, or when two DATA slots of one
+playthrough were each played on and created characters with different names, and then each keeps its own integrity. Unknown is kept for these, for an integrity file that cannot be read or
+is newer; never for a character only because it is older than this system.
+A confirmed copy in another DATA slot is the same character: a mark on any copy is the character's, saving over a DATA slot
+or deleting one copy clears nothing, and a cheat an earlier version kept on every copy because it could not tell them
+apart becomes the character's. The Editor, the Saves and Online pages, the Leaderboards and the running game read it in one
+place (`CharacterIntegrityReader`). A result whose character is not known yet is Clean only when nothing in the save is
+marked; it never takes another character's marks. A New Game in the same DATA slot is another playthrough: its first
+character repeats the identity of the one it replaced and inherits no mark, while copies of the old one keep theirs. When a
+save has no companions to compare, a repeated identity within a DATA slot still names one character. The lobby never takes back a cheat or Editor flag it was sent for a
 character ID: a later snapshot can add flags or prove an unknown character clean, not clear them.
 
 A character's integrity is the union of its marks across saves with the same persistent ID, so an edit proven in one copy
@@ -913,13 +995,14 @@ as its own resource state.
 Items carry no identity of their own, so an item edited into storage and later taken by another character is not
 followed: that character stays clean. A version 1 save-wide mark is migrated when its save is next read: characters
 character_overrides.dat proves edited (an entry that names their identity) become Editor Used, every other
-character stays clean, and the shared scope keeps the old bits with an unattributed flag. When no character is proven,
-the save-wide mark is kept, so every character of that container reads unknown rather than clean. That unattributed flag
+character stays clean, and the shared scope keeps the old bits with an unattributed flag, and with the recovered flag when
+no character is proven. That unattributed flag
 on a character, left by an earlier build's migration, is history and makes no character unclean. Save backups are not
 used as evidence: they are taken before Editor Applies, imports,
 restores and on request, so a difference between two mixes play, imports and edits, and backups can be deleted.
-The file stays version 1 until a scoped mark exists, version 2 until a character is marked unresolved, and version 3 while
-no unresolved mark waits for the game's save (version 4), since older builds read a newer version as unknown. The launcher and every
+The file stays version 1 until a scoped mark exists and version 2 until a mark is unresolved, waiting or recovered, which
+makes it version 5; versions 3 and 4 are only read. Builds that do not know version 5 read it as unknown and never replace
+it. The launcher and every
 game process hold an OS lock on `online_integrity.dat.lock` while they read, mark and write the file, so no writer
 replaces marks it did not read; the OS drops the lock with a process that dies. An Editor Apply that fails takes back only
 the bits it added, never marks written meanwhile.
@@ -1163,7 +1246,7 @@ look, both ways:
 | Native class, colour preset and costume of the game | Shown everywhere (game state) |
 | Editor look: colours, hidden parts, Hide Helmet, Wizard Hood and Fighter Helmet styles, weapon and shield looks | This port only (`appearance`, recipe schema 1); others draw native |
 | Summer Collection costume | This port only; others draw the native costume |
-| Advanced Camera, True Ultrawide | Local view only; never sent |
+| Advanced Camera, True Ultrawide, True Aspect Ratio | Local view only; never sent |
 | Custom Sprite, Transmogrify | Not part of this port |
 
 A project that wants looks declares `appearance` and implements recipe schema 1 (Custom appearance online); a recipe it

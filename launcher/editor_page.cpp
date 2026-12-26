@@ -139,25 +139,25 @@ const CharacterView* EditorPage::PersistedCharacter() const {
 }
 
 void EditorPage::ReloadIntegrity() {
-    integrity_store_.reset();
+    integrity_.clear();
     identities_.reset();
     const DiscoveredSave* save = SelectedSave();
     if (!save) return;
-    identities_.emplace(user_dir_, saves_);
-    integrity_key_ = SaveKey{save->title_id, save->dir_name};
-    integrity_store_ = LoadCharacterIntegrity(user_dir_, saves_, save->title_id);
+    CharacterIntegrityReader reader(user_dir_, saves_);
+    identities_ = reader.Ids();
+    integrity_ = reader.CharactersOf(*save);
 }
 
 std::optional<int> EditorPage::CharacterIntegrityOf(const CharacterView& persisted) const {
-    const auto* save = SelectedSave();
-    if (!integrity_store_ || !edit_ || !save || !identities_) return std::nullopt;
-    const auto id = identities_->Published(*save, persisted);
-    if (id.empty()) return std::nullopt;
-    const int flags = integrity_store_->ScopeIntegrity(integrity_key_, id);
-    const auto native = CharacterScope(edit_->persisted(), persisted);
-    if (native && identities_->PermitsLegacy(*save, persisted))
-        return MergeCharacterIntegrity(flags, integrity_store_->ScopeIntegrity(integrity_key_, *native));
-    return flags;
+    const auto state = std::ranges::find(integrity_, persisted.record_offset, &CharacterState::record_offset);
+    if (state == integrity_.end() || state->id.empty()) return std::nullopt;
+    return state->integrity;
+}
+
+const char* EditorPage::UnknownHelpOf(const CharacterView* persisted) const {
+    if (!persisted) return nullptr;
+    const auto state = std::ranges::find(integrity_, persisted->record_offset, &CharacterState::record_offset);
+    return state == integrity_.end() ? nullptr : IntegrityUnknownHelp(state->why);
 }
 
 std::optional<int> EditorPage::SelectedIntegrity() const {
@@ -763,7 +763,7 @@ void EditorPage::DrawCharacterList(trg::Ui& ui) {
         const CharacterView* persisted =
             edit_ ? edit_->persisted().Character(selected_slot_, character.slot) : nullptr;
         const std::optional<int> integrity = persisted ? CharacterIntegrityOf(*persisted) : std::nullopt;
-        DrawIntegrityInline(ui, ImVec2(text_x, origin.y + pad + 42.0f * scale), integrity, true);
+        DrawIntegrityInline(ui, ImVec2(text_x, origin.y + pad + 42.0f * scale), integrity, true, UnknownHelpOf(persisted));
         ImGui::PopID();
     }
     ImGui::PopStyleVar();
@@ -1379,7 +1379,8 @@ void EditorPage::DrawIdentity(trg::Ui& ui, ImVec2 at, const CharacterIdentity& i
     }
     const auto status = leaderboards::DescribeIntegrity(integrity);
     DrawIntegrityInline(ui, ImVec2(at.x, at.y + line.height + 2.0f * ui.scale()), integrity, true,
-                        status.tone == leaderboards::IntegrityTone::kIneligible ? kEditedCharacterPlayHelp : nullptr);
+                        status.tone == leaderboards::IntegrityTone::kIneligible ? kEditedCharacterPlayHelp
+                                                                                : UnknownHelpOf(PersistedCharacter()));
 }
 
 void EditorPage::DrawBaseColor(trg::Ui& ui, const CharacterView& character, CustomLook look) {

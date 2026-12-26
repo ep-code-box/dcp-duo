@@ -23,6 +23,7 @@
 #ifdef DCP_DASH
 #include "runtime_cheats.h"
 #endif
+#include "cooking_timer.h"
 #include "imgui.h"
 
 namespace DcpOptionsUi {
@@ -128,7 +129,9 @@ std::vector<Info> Hotkeys() {
 }
 
 bool Offered(const DcpOptions::Setting& setting) {
-    return DcpOptions::Available(setting, DcpSettings::Get());
+    return DcpOptions::Available(setting, DcpSettings::Get()) &&
+           DcpOptions::FitsShape(setting.id, DcpOptions::ResolvedShape(Model().Shown(DcpOptions::Id::AspectRatio),
+                                                                       DcpSettings::Get()));
 }
 
 std::vector<RowRef> RowsOf(Page page, const CheatRows& cheats) {
@@ -278,6 +281,9 @@ void Change(const RowRef& row, int direction, const CheatRows& cheats) {
         }
         if (outcome.changed && id == DcpOptions::Id::AiCompanionCooking) {
             ai_cooking_set_enabled(DcpSettings::Get().ai_companion_cooking ? 1 : 0);
+        }
+        if (outcome.changed && id == DcpOptions::Id::StopCookingTimer) {
+            cooking_timer_set_enabled(DcpSettings::Get().stop_cooking_timer ? 1 : 0);
         }
         break;
     }

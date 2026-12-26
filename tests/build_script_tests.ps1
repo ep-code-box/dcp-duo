@@ -88,7 +88,7 @@ if ($sync.Count -ne 1 -or $ninja.Count -eq 0 -or $sync[0].Extent.StartOffset -gt
 
 $selectorTargets = @($commands | Where-Object { $_.GetCommandName() -eq 'ninja' } | ForEach-Object { $_.CommandElements } |
         Where-Object { $_ -is [Management.Automation.Language.VariableExpressionAst] -and $_.Splatted })
-$expectedSelectors = 'bossBattleOnlineSuites', 'bossBattleTelemetrySuites', 'earlyStorySessionSuites', 'launcherRendererSuites', 'editorTranslationSuites', 'editorReleaseSuites', 'gamescopePacingSuites', 'touchscreenModeSuites', 'gameInstallBuildTargets', 'startupBootsBuildTargets', 'characterHighlightSuites'
+$expectedSelectors = 'bossBattleOnlineSuites', 'bossBattleTelemetrySuites', 'earlyStorySessionSuites', 'launcherRendererSuites', 'editorTranslationSuites', 'editorReleaseSuites', 'gamescopePacingSuites', 'touchscreenModeSuites', 'gameInstallBuildTargets', 'startupBootsBuildTargets', 'characterHighlightSuites', 'aspectRatioSuites'
 foreach ($name in $expectedSelectors) {
     if (@($selectorTargets | Where-Object { $_.VariablePath.UserPath -eq $name }).Count -eq 0) {
         Write-Host "FAIL: a focused selector no longer hands `$$name to ninja; update this test"
@@ -177,10 +177,11 @@ $laneSteps = @($commands | Where-Object { $_.GetCommandName() -eq 'Test-Step' -a
         ForEach-Object { if ($_.Extent.Text -match "-Key '([^']+)'") { $key = $Matches[1] } else { $key = '?' }; if ($_.Extent.Text -match "-Lane '([a-z]+)'") { "$($Matches[1]): $key" } })
 $expectedLanes = 'headless: DCP-YE8YUH JP boot reaches title', 'headless: DCP-YE8YUH JP boot reaches title, Skip Intro off',
     'headless: headless boot JP 1.00 original archive', 'headless: headless boot JP 1.03 installed archive', 'headless: headless boot USA 1.00 control',
-    'editor: dcp-save-editor-tests release', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)',
+    'editor: dcp-save-editor-tests release', 'linux: Linux launcher syntax (WSL)', 'linux: Linux network tests (WSL)', 'linux: Linux gate (WSL)',
     'linux: Linux Save page tests (WSL)', 'linux: Linux appearance store tests (WSL)', 'linux: Linux appearance poses tests (WSL)',
     'linux: Linux native high refresh rate tests (WSL)', 'linux: Linux AI Companion Cooking tests (WSL)',
-    'linux: Linux Character Highlight tests (WSL)'
+    'linux: Linux Character Highlight tests (WSL)', 'linux: Linux cooking tests (WSL)', 'linux: Linux aspect ratio tests (WSL)',
+    'linux: Linux character integrity tests (WSL)', 'linux: Linux Vulkan compatibility tests (WSL)'
 # One per focused list (LauncherLobby, DriverPage, default); only -Full runs lanes side by side.
 $expectedLanes += @('linux: Linux launcher tests (WSL)') * 3
 if ($testText -notmatch [regex]::Escape('$parallel = $Full -and -not $FullSequential')) {
@@ -231,6 +232,26 @@ if ($start -lt 0 -or $wait -lt $start -or $verdict -lt $gate.LastIndexOf('    ru
 $finish = $gate.IndexOf("`n    finish_tests`n")
 if ($gate.IndexOf("`n    keep_going=1`n") -lt 0 -or $finish -lt $verdict -or -not $gate.Contains('bash "$root/tests/build_sh_tests.sh" "$root"')) {
     Write-Host 'FAIL: build.sh --test must keep going after a failing group, run its function tests, and fail with the summary only after the last group'
+    $failures++
+}
+# ub-run refuses a second dcp/test build, so every step that enters it names the one resource the runner hands out.
+$linuxResources = @(& {
+        function Get-LinuxTarget { [pscustomobject]@{ Distro = 'UbuntuBuild'; Root = '/repo'; Skip = '' } }
+        $FullSequential = $StrictRegional = $Full = $false
+        $script:LinuxLobbyUrl = ''
+        foreach ($part in "(?m)^\`$script:LinuxTestBuild = .+$", '(?ms)^function Get-LinuxScriptCommand\(.+?^}', '(?ms)^function Get-LinuxBuildCommand\(.+?^}') {
+            . ([scriptblock]::Create([regex]::Match($testText, $part).Value))
+        }
+        foreach ($command in (Get-LinuxScriptCommand 'x.sh'), (Get-LinuxScriptCommand 'y.sh' @('--z')), (Get-LinuxBuildCommand '--test-only')) { "$($command.File) $($command.Resource)" }
+    })
+if ($linuxResources.Count -ne 3 -or @($linuxResources | Select-Object -Unique).Count -ne 1 -or $linuxResources[0] -notlike 'wsl.exe *dcp/test*') {
+    Write-Host "FAIL: the Linux steps do not share one resource: $($linuxResources -join '; ')"
+    $failures++
+}
+$ownLinux = @(Get-ChildItem -LiteralPath (Join-Path $repo 'tests') -Filter '*.ps1' -Recurse | Where-Object {
+        (Get-Content -Raw -LiteralPath $_.FullName) -match 'wsl\.exe[^\n]*(tools/build|test-linux-)' -and $_.Name -ne 'build_script_tests.ps1' } | ForEach-Object { $_.Name })
+if ($ownLinux.Count) {
+    Write-Host "FAIL: $($ownLinux -join ', ') starts a Linux build of its own; give it a step with Get-LinuxScriptCommand"
     $failures++
 }
 $linuxLauncher = Get-Content -Raw -LiteralPath (Join-Path $repo 'tools\test-linux-launcher.sh')

@@ -75,6 +75,17 @@ int dcp_render_resolution(const char *settings_file, const char *image_dir);
  * from: 0 (16:9 Original) when the file or the value is missing or the build has no verified render resolution sites. */
 int dcp_aspect_ratio(const char *settings_file, const char *image_dir);
 
+/* dcp_aspect_ratio for a display of that size: the saved Automatic (DCP_ASPECT_AUTO_KEY) picks the closest shape, 16:9
+ * when the size is not positive. */
+int dcp_aspect_ratio_for(const char *settings_file, const char *image_dir, int display_width, int display_height);
+
+/* 1 when the saved aspect_ratio is Automatic and the build can use it. */
+int dcp_aspect_ratio_is_auto(const char *settings_file, const char *image_dir);
+
+/* The bounds in pixels of the monitor the settings file selects. Returns 0 and zeros when no display is known. Opens
+ * SDL's video subsystem for the query only. Not on Android, where the game's surface is the display. */
+int dcp_display_size(const char *settings_file, int *width, int *height);
+
 /* The system language the game is told for the text_language in the settings file, among the languages the prepared
  * game folder app0 holds of the build image_dir was built from: the first of them (English when the build is unknown)
  * when the file or the value is missing or not one of them. */
@@ -121,6 +132,9 @@ int dcp_remote_appearance_start(DcpOverlayReplace replace);
 /* For the appearance hooks and the online session (appearance_hooks.h, appearance_session.h). */
 const AppearanceInstance *dcp_remote_appearance_of(int slot, int klass, int color);
 const AppearanceInstance *dcp_remote_appearance_serial(uint16_t serial);
+/* The atlas a party seat wears, for character_highlight_set_look_resolver. */
+uint32_t dcp_highlight_look(int slot, uint64_t record, int klass, int color, int owner);
+const AppearanceRemoteHolds *dcp_remote_appearance_holds(void);
 void dcp_remote_appearance_set(int slot, const uint8_t *recipe, size_t size);
 void dcp_remote_appearance_clear(int slot);
 
@@ -180,6 +194,10 @@ int dcp_voice_language(const char *settings_file);
 /* 1 when the settings file asks for True Ultrawide (true_ultrawide; 0 by default, and for a missing or unknown value). */
 int dcp_true_ultrawide(const char *settings_file);
 
+/* 1 when the settings file asks for True Aspect Ratio (true_aspect_ratio). Without a saved choice it is 1 only while
+ * Aspect Ratio is Automatic; an unknown value is 0. */
+int dcp_true_aspect_ratio(const char *settings_file);
+
 /* Advanced Camera's camera_mode and camera_zoom (advanced_camera_settings.h); Original and Dynamic when missing or
  * unknown. */
 int dcp_camera_mode(const char *settings_file);
@@ -208,6 +226,9 @@ int dcp_enable_boss_battle(const char *settings_file);
 
 /* 1 when AI companions cook at the camp (ai_companion_cooking; 0 by default). */
 int dcp_ai_companion_cooking(const char *settings_file);
+
+/* 1 when the camp countdown holds its value (stop_cooking_timer; 0 by default). */
+int dcp_stop_cooking_timer(const char *settings_file);
 
 /* 1 when the player shares Boss Battle results with the community server (share_boss_battle_statistics; 0 by default). */
 int dcp_share_boss_battle_statistics(const char *settings_file);
@@ -248,6 +269,7 @@ typedef struct DcpRunSettings {
     int japanese_menu_buttons;     /* the Circle-confirms layout is in effect */
     int unlock_gallery;            /* the Gallery shows every picture */
     unsigned endgame_unlocks;      /* the endgame_unlocks.h bits installed */
+    int true_aspect_effective;
 } DcpRunSettings;
 
 /* Prints the startup state support needs as "Settings:" lines: port version, platform, online protocol, game build,

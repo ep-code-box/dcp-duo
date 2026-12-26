@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(dragons_crown_pro_pc VERSION 2.1.0 LANGUAGES C CXX)
+project(dragons_crown_pro_pc VERSION 2.2.0 LANGUAGES C CXX)
 set(DCP_PORT_VERSION "${PROJECT_VERSION}")
 
 # The experimental Android package (android/) builds only its native library from this tree.
@@ -129,6 +129,7 @@ set(DCP_RUNTIME_SOURCES
     src/gallery_unlock.c
     src/appearance_hooks.c
     src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c
+    src/cooking_timer.c
     src/appearance_net.cpp
     src/appearance_session.cpp
     src/hp_override_hooks.c
@@ -191,7 +192,7 @@ endif()
 if (ANDROID)
     list(APPEND DCP_PLATFORM_SOURCES src/dungeon_objects.c src/dungeon_assist.c src/android_guest.c src/android_vulkan.c android/android_main.c android/dash_gles.c android/dbg_mem.c)
 endif()
-set(DCP_MAIN_SOURCES src/loader.c src/boot_tables.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/party_pass_guard.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/voice_hooks.c src/headless_boot.cpp src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
+set(DCP_MAIN_SOURCES src/loader.c src/boot_tables.c src/simulate_crash.c src/cheat_hooks.cpp src/kraken_fix.c src/party_pass_guard.c src/native_frames.c src/isa_emulate.c src/lzcnt_compat.c src/skip_offers.c src/item_attack_cap.c src/skip_intro.c src/menu_buttons.c src/startup_save_hook.c src/system_type_hook.c src/ultrawide_hooks.c src/advanced_camera.c src/pass_points.c src/voice_hooks.c src/headless_boot.cpp src/party_hook.cpp src/runtime_cheats.cpp src/discord_presence.cpp ${DCP_BUILD_ID_SOURCE} ${DCP_RUNTIME_SOURCES} ${DCP_PLATFORM_SOURCES})
 if (WIN32)
     add_executable(dragons_crown_pro WIN32 ${DCP_MAIN_SOURCES})
 elseif (ANDROID)
@@ -455,8 +456,10 @@ target_include_directories(dcp-vulkan-smoke-model-tests PRIVATE android/native)
 target_compile_options(dcp-vulkan-smoke-model-tests PRIVATE -Wall -Wextra -Werror)
 
 # Android game-surface ownership, cancellable guest waits and committed buffer arenas (header only).
-add_executable(dcp-android-host-model-tests EXCLUDE_FROM_ALL tests/android_host_model_tests.cpp)
-target_include_directories(dcp-android-host-model-tests PRIVATE android/native src gpu/shadps4 gpu/shim launcher)
+add_executable(dcp-android-host-model-tests EXCLUDE_FROM_ALL tests/android_host_model_tests.cpp
+    android/native/game_surface.cpp android/native/screen_aspect.c launcher/resolution.c)
+target_include_directories(dcp-android-host-model-tests PRIVATE tests/android/host android/native src gpu/shadps4 gpu/shim
+    launcher)
 target_compile_definitions(dcp-android-host-model-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-android-host-model-tests PRIVATE -Wall -Wextra -Werror)
 set_target_properties(dcp-android-host-model-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
@@ -517,11 +520,20 @@ target_compile_options(dcp-party-pass-guard-tests PRIVATE -Wall -Wextra)
 
 # Focused tests of AI Companion Cooking: native semantics on capture 693 keyframes, the flows against a camp model built
 # from the verified contracts, and the camp hook sites (tools/test.ps1).
-add_executable(dcp-ai-cooking-tests EXCLUDE_FROM_ALL tests/ai_cooking_tests.cpp src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/guest_hook.c)
+add_executable(dcp-ai-cooking-tests EXCLUDE_FROM_ALL tests/ai_cooking_tests.cpp src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/cooking_timer.c src/guest_hook.c)
 set_target_properties(dcp-ai-cooking-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-ai-cooking-tests PRIVATE src)
 target_compile_definitions(dcp-ai-cooking-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(dcp-ai-cooking-tests PRIVATE -Wall -Wextra)
+
+# Focused tests of Stop Cooking Timer: the held decrement on the camp's own timer only, the camp observer, the site in every
+# build, integrity and online refusal (tools/test.ps1 -Cooking).
+add_executable(dcp-cooking-timer-tests EXCLUDE_FROM_ALL tests/cooking_timer_tests.cpp src/cooking_timer.c src/runtime_cheats.cpp
+    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/guest_hook.c)
+set_target_properties(dcp-cooking-timer-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-cooking-timer-tests PRIVATE src)
+target_compile_definitions(dcp-cooking-timer-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-cooking-timer-tests PRIVATE -Wall -Wextra)
 
 # Focused tests of the native high refresh rate hooks: transform interpolation, the per-tick schedule, a simulated main
 # thread, render thread and workers over long runs, and the sites in synthetic and local boot images (tools/test.ps1).
@@ -612,8 +624,8 @@ add_executable(dcp-build-parity-tests EXCLUDE_FROM_ALL tests/build_parity_tests.
     src/title_layout.c src/voice_hooks.c src/boss_battle.c src/boss_battle_telemetry.c src/boss_battle_campaign.c
     src/boss_battle_record.cpp src/boss_battle_text.c src/hydeland_town.c src/inn_layout.c src/boss_battle_online.c
     src/network_access.c src/network_hint.c src/online_prompt.c src/early_story_online.c src/early_story_session.c
-    src/party_hook.cpp src/comms_text.c src/advanced_camera.c
-    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c
+    src/party_hook.cpp src/comms_text.c src/advanced_camera.c src/pass_points.c
+    src/ai_cooking.c src/ai_cooking_profiles.c src/ai_cooking_recipes.c src/ai_cooking_hooks.c src/cooking_timer.c
     tests/parity/build_contract.cpp tests/parity/fixture.cpp tests/parity/scan_fixture.cpp
     tests/parity/boss_battle_fixture.c tests/parity/item_attack_cap_fixture.c tests/parity/kraken_fixture.c
     tests/parity/party_pass_guard_fixture.c tests/parity/native_frames_fixture.c
@@ -670,6 +682,14 @@ target_include_directories(dcp-opengl-backend-tests PRIVATE gpu/shim gpu/shadps4
     gpu/third_party/gcn/include gpu/third_party/half/include gpu/third_party/xbyak)
 target_compile_definitions(dcp-opengl-backend-tests PRIVATE DCP_GLSLANG="${GLSLANG_COMPILER}")
 target_link_libraries(dcp-opengl-backend-tests PRIVATE dcpgpu $<$<BOOL:${WIN32}>:onecore>)
+
+# Issue #84: the renderer's vertex input, pipeline key and cache code from dcpgpu, with recording entry points
+# (tools/test.ps1); no Vulkan device. Not part of the default build.
+add_executable(dcp-vertex-input-tests EXCLUDE_FROM_ALL tests/vertex_input_tests.cpp)
+set_target_properties(dcp-vertex-input-tests PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-vertex-input-tests PRIVATE gpu/shim gpu/shadps4 src ${CMAKE_BINARY_DIR}/gpu/include
+    gpu/third_party/gcn/include gpu/third_party/half/include gpu/third_party/xbyak)
+target_link_libraries(dcp-vertex-input-tests PRIVATE dcpgpu $<$<BOOL:${WIN32}>:onecore>)
 
 # Focused tests of the OpenGL write watch against real page faults, and of the state tracker and stream ring against
 # recording entry points (tools/test.ps1); no OpenGL context. Not part of the default build.
@@ -803,7 +823,8 @@ find_package(fmt REQUIRED)
 set(DCP_COMPAT_SHADER_DIR ${CMAKE_BINARY_DIR}/vulkan_compat_shaders)
 set(DCP_COMPAT_SHADERS "")
 foreach(SHADER compat_fill.vert compat_fill.frag compat_patch.vert compat_patch.frag compat_store.comp
-        compat_quad.vert compat_quad.frag compat_quad_clip.vert compat_quad_clip.frag)
+        compat_quad.vert compat_quad.frag compat_quad_clip.vert compat_quad_clip.frag compat_vertex_overlay.vert
+        compat_vertex_sprite.vert)
     string(REPLACE "." "_" SHADER_NAME ${SHADER})
     string(TOUPPER ${SHADER_NAME} SHADER_SYMBOL)
     set(SHADER_HEADER ${DCP_COMPAT_SHADER_DIR}/${SHADER_NAME}.h)
@@ -957,7 +978,7 @@ endif()
 
 # Focused tests of Advanced Camera and its share of True Ultrawide's world hooks (tools/test.ps1); not part of the
 # default build.
-add_executable(dcp-advanced-camera-tests EXCLUDE_FROM_ALL tests/advanced_camera_tests.cpp src/advanced_camera.c src/guest_hook.c
+add_executable(dcp-advanced-camera-tests EXCLUDE_FROM_ALL tests/advanced_camera_tests.cpp src/advanced_camera.c src/pass_points.c src/guest_hook.c
     src/ultrawide_hooks.c)
 set_target_properties(dcp-advanced-camera-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(dcp-advanced-camera-tests PRIVATE src)
@@ -965,6 +986,17 @@ target_compile_definitions(dcp-advanced-camera-tests PRIVATE DCP_SOURCE_DIR="${C
 target_compile_options(dcp-advanced-camera-tests PRIVATE -Wall -Wextra -Werror)
 if(NOT WIN32)
     target_link_libraries(dcp-advanced-camera-tests PRIVATE m)
+endif()
+
+# Focused tests of True Aspect Ratio (tools/test.ps1 -AspectRatio); not part of the default build.
+add_executable(dcp-true-aspect-tests EXCLUDE_FROM_ALL tests/true_aspect_tests.cpp src/advanced_camera.c src/pass_points.c src/guest_hook.c
+    src/ultrawide_hooks.c src/dcp_touchscreen.c launcher/resolution.c)
+set_target_properties(dcp-true-aspect-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(dcp-true-aspect-tests PRIVATE src launcher gpu/shim)
+target_compile_definitions(dcp-true-aspect-tests PRIVATE DCP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_compile_options(dcp-true-aspect-tests PRIVATE -Wall -Wextra -Werror)
+if(NOT WIN32)
+    target_link_libraries(dcp-true-aspect-tests PRIVATE m)
 endif()
 
 # Focused tests of the True Ultrawide side areas (tools/test.ps1); not part of the default build.

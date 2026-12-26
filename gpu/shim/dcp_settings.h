@@ -23,7 +23,8 @@ enum Feature : unsigned {
     BossBattle = 1u << 4,
     AdvancedCamera = 1u << 5,
     AiCompanionCooking = 1u << 6,
-    AllFeatures = (1u << 7) - 1,
+    StopCookingTimer = 1u << 7,
+    AllFeatures = (1u << 8) - 1,
 };
 
 struct Values {
@@ -58,10 +59,14 @@ struct Values {
     // start; the loader applies them once, so the Options menu never changes these.
     std::atomic<bool> skip_intro{false}, japanese_menu_buttons{false}, unlock_gallery{false}, story_skip_offer{false},
         tutorial_skip_offer{false}, unlock_labyrinth{false}, unlock_ultimate_tower{false};
-    // Read once at start: render_resolution and aspect_ratio as dcp.ini names them (Load() only), True Ultrawide and
-    // Voice Language: voice_language as saved (-1 when absent or invalid) and the legacy dcp_japanese_npc_voices (1 on).
+    // Read once at start: render_resolution and aspect_ratio as dcp.ini names them (Load() only), True Ultrawide, True
+    // Aspect Ratio and Voice Language: voice_language as saved (-1 when absent or invalid) and the legacy
+    // dcp_japanese_npc_voices (1 on).
     std::string render_resolution{"native"}, aspect_ratio{"16:9"};
-    std::atomic<bool> true_ultrawide{false};
+    std::atomic<bool> true_ultrawide{false}, true_aspect_ratio{false};
+    // The selected display's size, set when the window or the screen is known (0 until then): Automatic resolves
+    // against it.
+    std::atomic<int> display_width{0}, display_height{0};
     std::atomic<int> voice_language{-1}, legacy_japanese_npc_voices{0};
     // Whether the game's vibration requests reach the controllers; the pad reads it on every request.
     std::atomic<bool> controller_rumble{true};
@@ -76,6 +81,8 @@ struct Values {
     std::atomic<bool> enable_boss_battle{false};
     // AI Companion Cooking; the game reads it every camp frame.
     std::atomic<bool> ai_companion_cooking{false};
+    // Stop Cooking Timer; the game reads it at every camp countdown step.
+    std::atomic<bool> stop_cooking_timer{false};
     // Advanced Camera (src/advanced_camera_settings.h); the game reads both every simulation tick.
     std::atomic<int> camera_mode{0}, camera_zoom{0};
     // What the running game build supports (Feature bits), set by the loader.

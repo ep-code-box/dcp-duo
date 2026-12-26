@@ -42,6 +42,7 @@
 #include "vulkan_smoke.h"
 #ifdef DCP_ANDROID_GPU
 #include "dcp_present.h"
+#include "dcp_ultrawide_sides.h"
 #include "comms_session.h"
 #include "dcpgpu.h"
 #include "game_process.h"
@@ -389,8 +390,8 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVu
     JNIEnv* env, jclass, jstring request, jstring hook_dir, jstring health_dir, jstring blocked, jobjectArray bundled,
     jobjectArray legacy, jobjectArray custom, jobjectArray extra, jstring recommendation, jstring memory_mode) {
     // {directory, library, name, error, id, family, generations, minimum API, version, library SHA-256, page size,
-    // models, memory modes, SYSMEM GPUs, experimental GPUs} (VulkanDriverStore.fields)
-    static constexpr jsize kFields = 15;
+    // models, memory modes, SYSMEM GPUs, experimental GPUs, automatic GPUs} (VulkanDriverStore.fields)
+    static constexpr jsize kFields = 16;
     const auto fields = [env](jobjectArray array) {
         std::array<std::string, kFields> out;
         const jsize count = array ? std::min(env->GetArrayLength(array), kFields) : 0;
@@ -405,7 +406,7 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVu
         return dcp_driver_package{f[0].c_str(), f[1].c_str(), f[2].c_str(), f[3].c_str(),
                                   f[4].c_str(), f[5].c_str(), f[6].c_str(), std::atoi(f[7].c_str()),
                                   f[8].c_str(), f[9].c_str(), std::atol(f[10].c_str()), f[11].c_str(),
-                                  f[12].c_str(), f[13].c_str(), f[14].c_str()};
+                                  f[12].c_str(), f[13].c_str(), f[14].c_str(), f[15].c_str()};
     };
     const auto ours = fields(bundled);
     const auto old = fields(legacy);
@@ -420,6 +421,11 @@ JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVu
     char message[1024] = "";
     const int result = dcp_vulkan_driver_configure(&selection, message, sizeof(message));
     return Java(env, (std::string(result == 0 ? "" : "NOT APPLIED: ") + message).c_str());
+}
+
+JNIEXPORT jint JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeAdrenoModel(JNIEnv* env, jclass,
+                                                                                       jstring health_dir) {
+    return dcp_vulkan_driver_adreno_model(String(env, health_dir).c_str());
 }
 
 JNIEXPORT jstring JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativeVulkanDriverIdentity(JNIEnv* env,
@@ -516,6 +522,16 @@ static DcpTouchArea GameTouchArea() {
 #endif
 }
 
+static bool OnShownRows(jfloat y) {
+#ifdef DCP_ANDROID_GPU
+    const DcpUltrawide::Rows rows = DcpUltrawide::PresentedRows();
+    return dcp_touch_on_rows(GameTouchArea(), y, rows.top, rows.bottom) != 0;
+#else
+    (void)y;
+    return true;
+#endif
+}
+
 static bool OverlayCapturesInput() {
 #ifdef DCP_ANDROID_GPU
     return dcpgpu_overlay_captures_input() != 0;
@@ -551,7 +567,9 @@ JNIEXPORT void JNICALL Java_io_github_dragonscrownpropc_NativeBridge_nativePadTo
             if (menu & (uint64_t(1) << f)) dcp_game_ui_finger(3, f, 0.0f, 0.0f);
     }
     switch (action) {
-    case 0: dcp_touchscreen_down(screen, id, GameTouchArea(), x, y, time); break;
+    case 0:
+        if (OnShownRows(y)) dcp_touchscreen_down(screen, id, GameTouchArea(), x, y, time);
+        break;
     case 1: dcp_touchscreen_motion(screen, id, GameTouchArea(), x, y); break;
     case 2: dcp_touchscreen_up(screen, id, GameTouchArea(), x, y, time); break;
     case 3: dcp_touchscreen_cancel(screen, id); break;

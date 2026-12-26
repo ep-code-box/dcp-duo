@@ -195,6 +195,7 @@ void OnlinePage::InvalidateCharacters() {
     characters_stamp_.clear();
     characters_body_.reset();
     character_integrity_.clear();
+    character_unknown_.clear();
     character_integrity_read_ = false;
 }
 
@@ -216,7 +217,11 @@ void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
             characters_stamp_ = character_job_->stamp;
             const character_sync::Snapshot& snapshot = character_job_->snapshot;
             character_integrity_.clear();
-            for (const character_sync::Character& c : snapshot.characters) character_integrity_.push_back(c.integrity);
+            character_unknown_.clear();
+            for (const character_sync::Character& c : snapshot.characters) {
+                character_integrity_.push_back(c.integrity);
+                character_unknown_.push_back(c.unknown);
+            }
             character_integrity_read_ = snapshot.complete;
             // A PC without characters never replaces what another install shared.
             characters_body_.reset();
@@ -262,7 +267,8 @@ void OnlinePage::SyncCharacters(LauncherSettings& settings, double now) {
         characters_pending_ = false;
         const bool final = message.code == "ok" || message.code == "bad_request" || message.code == "not_participating";
         if (message.code == "ok") {
-            character_sync::WriteSent(user_dir_, account, signature);
+            if (!character_sync::WriteSent(user_dir_, account, signature))
+                std::printf("Leaderboards: the lobby accepted the characters but this PC could not record it\n");
             std::printf("Leaderboards: characters synced, %lld character(s)%s\n", (long long)message.body["characters"].as_int(),
                         message.body["changed"].as_bool() ? "" : " (unchanged)");
         } else {
@@ -404,7 +410,7 @@ void OnlinePage::DrawCharacterIntegrity(trg::Ui& ui) {
         ui.Info("Character Integrity", Tr("Reading..."));
         return;
     }
-    DrawCharacterIntegrityRow(ui, "Character Integrity", kIntegrityShort, character_integrity_);
+    DrawCharacterIntegrityRow(ui, "Character Integrity", kIntegrityShort, character_integrity_, character_unknown_);
     DrawSafeNote(ui, kIntegritySafe, kIntegrityHelp);
 }
 

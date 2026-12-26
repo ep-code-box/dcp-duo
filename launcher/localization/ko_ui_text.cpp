@@ -367,7 +367,6 @@ The display the game opens on.	게임이 열리는 디스플레이입니다.
 Display\s	디스플레이\s
  (not connected)	 (연결 안 됨)
  (primary)	 (주 모니터)
-Sets the game's target rendering format and the Window size choices.	게임의 목표 렌더링 비율과 창 크기 선택지를 정합니다.
 This game build renders at 16:9; the other aspect ratios are not available for it.	이 게임 버전은 16:9로 렌더링하므로 다른 화면 비율은 쓸 수 없습니다.
 16:10	16:10
 4:3	4:3
@@ -675,8 +674,6 @@ Remove	삭제
 Settings	설정
 Lobby	로비
 Show me in Lobby	로비에 나 보이기
-Enable this option to let other Dragon's Crown Pro players see your Online name and send you a friend request.	이 옵션을 켜면 다른 Dragon's Crown Pro 플레이어가 내 온라인 이름을 보고 친구 요청을 보낼 수 있습니다.
-Other Dragon's Crown Pro players can see your Online name and send you a friend request.	다른 Dragon's Crown Pro 플레이어가 내 온라인 이름을 보고 친구 요청을 보낼 수 있습니다.
 Players in Lobby	로비에 있는 플레이어
 Send friend request	친구 요청 보내기
 Pending	대기 중
@@ -1801,6 +1798,244 @@ Searching...	검색 중...
 Percentage of stages played with each class	직업별로 플레이한 스테이지 비율
 Percentage of characters created for each class	직업별로 만든 캐릭터 비율
 MOST CREATED CLASSES	가장 많이 만든 직업
-Most Played Bosses	가장 많이 플레이한 보스)KO";
+Most Played Bosses	가장 많이 플레이한 보스
+Sets the game's aspect ratio and the Window size choices. Automatic matches the selected display.	게임의 화면 비율과 창 크기 선택지를 정합니다. 자동은 선택한 화면에 맞춥니다.
+Automatic (Match Display)	자동 (화면에 맞춤)
+True Aspect Ratio	진짜 화면 비율
+Keeps the game's proportions and shows more of the stage above and below. Screens with a fixed picture stay 16:9 with black bars. Off squeezes the 16:9 picture into the shape. Available with 16:10, 4:3 and 5:4.	게임의 비율을 지키면서 무대의 위아래를 더 보여 줍니다. 그림이 고정된 화면은 16:9로 남고 검은 띠가 생깁니다. 끄면 16:9 화면을 그 모양에 맞게 눌러 넣습니다. 16:10, 4:3, 5:4에서 쓸 수 있습니다.
+This game build's scene projection is not verified; True Aspect Ratio is not available for it.	이 게임 버전의 장면 투영은 검증되지 않아 진짜 화면 비율을 쓸 수 없습니다.
+Enable this option to let other players on the shared server, whatever client they use, see your Online name and send you a friend request.	켜면 공유 서버의 다른 플레이어가 어떤 클라이언트를 쓰든 내 온라인 이름을 보고 친구 요청을 보낼 수 있습니다.
+Other players on the shared server, whatever client they use, can see your Online name and send you a friend request.	공유 서버의 다른 플레이어가 어떤 클라이언트를 쓰든 내 온라인 이름을 보고 친구 요청을 보낼 수 있습니다.
+Other client	다른 클라이언트
+Unidentified client	알 수 없는 클라이언트
+On-screen Controller	화면 가상 패드
+Show virtual controls during gameplay, even when a physical controller is connected.	게임 중 화면에 가상 버튼을 보여 줍니다. 실제 컨트롤러가 연결돼 있어도 보입니다.
+The On-screen Controller setting could not be saved.	화면 가상 패드 설정을 저장하지 못했습니다.
+Show Settings Button	설정 버튼 보이기
+The button at the top of the game screen that opens the game menu. When Off, the Android Back gesture or button opens it.	게임 화면 위쪽에서 게임 메뉴를 여는 버튼입니다. 끄면 안드로이드 뒤로 가기로 엽니다.
+The Show Settings Button setting could not be saved.	설정 버튼 보이기 설정을 저장하지 못했습니다.
+Quad Rendering	사각형 그리기 방식
+Tessellation	테셀레이션
+Geometry Shader	지오메트리 셰이더
+Indexed Triangles (Experimental)	인덱스 삼각형 (실험적)
+How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles are experimental routes for GPUs that draw some sprites or overlays wrong. Applies at the next game start.	Vulkan이 게임의 사각형을 그리는 방식입니다. 기본값은 테셀레이션입니다. 지오메트리 셰이더와 인덱스 삼각형은 일부 그림이나 겹친 화면이 잘못 나오는 GPU를 위한 실험적 방식입니다. 다음 게임 시작부터 적용됩니다.
+Android Performance Hints	안드로이드 성능 힌트
+Tells Android how much CPU time the game's simulation and rendering threads need each frame, so it can raise or lower CPU clocks. It may reduce stutter or heat on some devices. Applies at the next game start.	게임의 계산과 그리기 스레드가 프레임마다 CPU 시간을 얼마나 쓰는지 안드로이드에 알려 CPU 클럭을 올리거나 내리게 합니다. 일부 기기에서 끊김이나 발열이 줄 수 있습니다. 다음 게임 시작부터 적용됩니다.
+Needs Android 13 or newer.	안드로이드 13 이상이 필요합니다.
+Stop Cooking Timer	요리 시간 멈춤
+Stops the cooking countdown, allowing you to cook at your own pace. Turn it off to resume the countdown.	요리 카운트다운을 멈춰 원하는 속도로 요리할 수 있습니다. 끄면 카운트다운이 이어집니다.
+Undetermined history: a cheat was recorded and this character may be the one that used it.	기록 불확실: 치트가 기록됐고, 이 캐릭터가 썼을 수도 있습니다.
+Identity awaiting resolution: it is settled the next time the game saves.	신원 확인 대기: 게임이 다음에 저장할 때 정해집니다.
+Integrity file unavailable: the integrity data is damaged or could not be written.	기록 파일 사용 불가: 무결성 데이터가 손상됐거나 쓰지 못했습니다.
+Read failure: the integrity data could not be read. Try again.	읽기 실패: 무결성 데이터를 읽지 못했습니다. 다시 시도하세요.
+Incompatible version: the integrity data was written by a newer version of the launcher.	호환되지 않는 버전: 무결성 데이터가 더 새로운 런처에서 쓰였습니다.
+GPU Driver	GPU 드라이버
+Drivers are third-party native code that runs with the game. Import a driver package from a source you trust?	드라이버는 게임과 함께 실행되는 제3자 네이티브 코드입니다. 믿을 수 있는 곳에서 받은 드라이버 패키지를 가져올까요?
+Automatic (Recommended)	자동 (추천)
+System Driver	시스템 드라이버
+Turnip (Mesa)	Turnip (Mesa)
+Turnip Legacy (Mesa)	Turnip Legacy (Mesa)
+Imported driver	가져온 드라이버
+(incompatible)	(호환 안 됨)
+A GPU driver failed at an earlier start	이전 시작에서 GPU 드라이버가 실패했습니다
+The next game start uses:	다음 게임 시작에 쓸 드라이버:
+Retry driver	드라이버 다시 시도
+Reading the installed drivers...	설치된 드라이버를 읽는 중...
+The installed drivers could not be listed	설치된 드라이버 목록을 불러오지 못했습니다
+The game chooses its driver automatically until they are.	불러올 때까지는 게임이 드라이버를 자동으로 고릅니다.
+Device information	기기 정보
+Project information	프로젝트 정보
+Android Port	안드로이드 포트
+Support the project	프로젝트 후원
+This free, open-source project is developed in my spare time.	이 무료 오픈 소스 프로젝트는 제가 여가 시간에 개발합니다.
+Online Play is required to use Friends	친구 기능을 쓰려면 온라인 플레이가 필요합니다
+Online Play is required to use the Lobby	로비를 쓰려면 온라인 플레이가 필요합니다
+Android	안드로이드
+Import Driver	드라이버 가져오기
+Drivers	드라이버
+More	더 보기
+Last game start	마지막 게임 시작
+Version:	버전:
+Vendor:	제조사:
+Author:	만든 사람:
+Library:	라이브러리:
+Package name:	패키지 이름:
+Imported	가져옴
+Bundled	내장
+Android API	안드로이드 API
+Failed at an earlier start:	이전 시작에서 실패:
+Incompatible:	호환 안 됨:
+Declared by its upstream for this GPU (not validated on this device):	제작자가 이 GPU를 지원한다고 밝힘 (이 기기에서는 검증되지 않음):
+Compatibility unknown:	호환 여부 알 수 없음:
+Confirm removal	삭제 확인
+Selected	선택됨
+Use	사용
+Restore Automatic	자동으로 되돌리기
+Restore System Driver	시스템 드라이버로 되돌리기
+Incompatible with this device	이 기기와 호환되지 않음
+Mesa Turnip (Adreno)	Mesa Turnip (Adreno)
+Mesa PanVK (Mali)	Mesa PanVK (Mali)
+Qualcomm (Adreno)	Qualcomm (Adreno)
+System driver	시스템 드라이버
+SoC	SoC
+Requested driver	요청한 드라이버
+Driver family	드라이버 계열
+Driver version	드라이버 버전
+Driver origin	드라이버 출처
+Package SHA-256	패키지 SHA-256
+Renderer profile	렌더러 프로필
+Fallback reason	대체 이유
+Missing features	없는 기능
+Turnip Legacy	Turnip Legacy
+The driver choice applies at the next game start.	드라이버 선택은 다음 게임 시작부터 적용됩니다.
+The driver will be tried again at the next game start.	다음 게임 시작에 드라이버를 다시 시도합니다.
+Recommended. Uses Turnip (Mesa) on Adreno 6xx and 7xx with Android 14 or newer, Turnip Legacy (Mesa) on Android 11 to 13 or after Turnip (Mesa) failed, Stable Turnip v2 with SYSMEM on Adreno 830 with Android 14 or newer, and the system driver everywhere else, Mali included. On a phone tested with this game where the system driver fails, it uses the bundled driver shown to work there.	추천합니다. 안드로이드 14 이상의 Adreno 6xx·7xx에서는 Turnip (Mesa), 안드로이드 11~13이거나 Turnip (Mesa)이 실패한 뒤에는 Turnip Legacy (Mesa), 안드로이드 14 이상의 Adreno 830에서는 SYSMEM을 쓰는 Stable Turnip v2, 그 밖에는 Mali를 포함해 시스템 드라이버를 씁니다. 이 게임으로 시험해 시스템 드라이버가 실패한 휴대폰에서는 그 기기에서 되는 것으로 확인된 내장 드라이버를 씁니다.
+The Vulkan driver of your phone's own Android system.	휴대폰의 안드로이드 시스템에 들어 있는 Vulkan 드라이버입니다.
+Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.	Qualcomm Adreno GPU용 Mesa 드라이버입니다. Mali에서는 작동하지 않습니다.
+Mesa's experimental driver for Arm Mali GPUs, used when you choose it or on a phone where Automatic recommends it. Results differ between builds and phones: one can work while another shows a broken picture or stops.	Arm Mali GPU용 실험적 Mesa 드라이버입니다. 직접 고르거나 자동이 추천하는 휴대폰에서 쓰입니다. 빌드와 휴대폰마다 결과가 달라, 하나는 되고 다른 하나는 화면이 깨지거나 멈출 수 있습니다.
+Only drivers for your GPU family are offered. A GPU its authors declare is not a GPU tested with this game. The Drivers list shows each driver's details and why one cannot be used.	내 GPU 계열용 드라이버만 보여 줍니다. 제작자가 지원한다고 밝힌 GPU가 이 게임으로 시험한 GPU라는 뜻은 아닙니다. 드라이버 목록에서 각 드라이버의 자세한 정보와 쓸 수 없는 이유를 볼 수 있습니다.
+Packages (.zip or .adpkg.zip in the AdrenoTools layout) are third-party native code: import only from sources you trust. An import never replaces a bundled driver and is used only when you choose it.	패키지(AdrenoTools 구조의 .zip 또는 .adpkg.zip)는 제3자 네이티브 코드이니 믿을 수 있는 곳에서 받은 것만 가져오세요. 가져온 드라이버는 내장 드라이버를 바꾸지 않으며, 직접 고를 때만 쓰입니다.
+A driver that fails before the first frame is skipped at the next start, which uses a safe driver until you retry it or choose another. A first frame does not mean a correct picture: under Last game start you can mark its picture as correct or as a problem.	첫 화면이 나오기 전에 실패한 드라이버는 다음 시작에서 건너뛰고, 다시 시도하거나 다른 것을 고를 때까지 안전한 드라이버를 씁니다. 첫 화면이 나왔다고 그림이 올바르다는 뜻은 아닙니다. 마지막 게임 시작에서 그림이 정상인지 문제인지 표시할 수 있습니다.
+For a black or broken picture, capture screen samples at one game start. That start stalls for its first seconds; the log collector downloads the samples.	화면이 검거나 깨지면 게임을 한 번 시작할 때 화면 표본을 저장하세요. 그 시작은 처음 몇 초 동안 멈칫합니다. 표본은 로그 수집기가 내려받습니다.
+PanVK	PanVK
+Compatibility	호환성
+Android requirements	안드로이드 요구 사항
+Imported drivers	가져온 드라이버
+Failure recovery	실패 복구
+Vulkan in use	사용 중인 Vulkan
+Graphics diagnostics	그래픽 진단
+Automatic	자동
+Reported at the last game start:	마지막 게임 시작에서 보고됨:
+Your Android	내 안드로이드
+Your GPU	내 GPU
+Last used driver	마지막으로 쓴 드라이버
+Changes apply on the next game launch	변경은 다음 게임 실행부터 적용됩니다
+Close	닫기
+Driver imported	드라이버를 가져왔습니다
+Use this driver	이 드라이버 사용
+(failed)	(실패)
+The selected driver cannot be used here, so the game will not start. Choose another one.	선택한 드라이버를 여기서 쓸 수 없어 게임이 시작되지 않습니다. 다른 드라이버를 고르세요.
+Screen	화면
+Capture next start	다음 시작 때 저장
+Graphics diagnostics will be captured at the next game start.	다음 게임 시작에 그래픽 진단을 저장합니다.
+Removed %s.	%s을(를) 삭제했습니다.
+Removed %s; the driver choice is Automatic again.	%s을(를) 삭제했습니다. 드라이버 선택이 자동으로 돌아갔습니다.
+Driver imported: %s.	드라이버를 가져왔습니다: %s.
+The driver package was not imported: %s	드라이버 패키지를 가져오지 못했습니다: %s
+The GPU driver failed at the last game start: %s	마지막 게임 시작에서 GPU 드라이버가 실패했습니다: %s
+Experimental	실험적
+GPUs:	GPU:
+Bundled driver	내장 드라이버
+(suggested for this GPU)	(이 GPU에 추천)
+Suggested for this GPU (experimental, chosen by you):	이 GPU에 추천 (실험적, 직접 선택):
+GPU memory mode	GPU 메모리 방식
+GPU memory modes:	GPU 메모리 방식:
+This driver uses SYSMEM on this GPU.	이 드라이버는 이 GPU에서 SYSMEM을 씁니다.
+GPU Memory Mode	GPU 메모리 방식
+GMEM (GPU Internal Memory)	GMEM (GPU 내부 메모리)
+SYSMEM (System Memory)	SYSMEM (시스템 메모리)
+Automatic: chooses the appropriate rendering memory mode for your GPU and driver.	자동: GPU와 드라이버에 맞는 메모리 방식을 고릅니다.
+GMEM: uses the GPU's internal memory and may improve performance.	GMEM: GPU 내부 메모리를 써서 성능이 좋아질 수 있습니다.
+SYSMEM: uses system memory and may prevent graphics issues with some drivers.	SYSMEM: 시스템 메모리를 써서 일부 드라이버의 그래픽 문제를 막을 수 있습니다.
+(picture OK)	(화면 정상)
+(picture problem)	(화면 문제)
+Picture at the last start	마지막 시작의 화면
+Marked correct	정상으로 표시함
+Marked as a problem	문제로 표시함
+Not marked	표시 안 함
+Correct	정상
+Problem	문제
+Automatic uses it on this device:	이 기기에서 자동이 쓰는 드라이버:
+The picture rating was removed.	화면 평가를 지웠습니다.
+Marked as showing a correct picture.	화면이 정상이라고 표시했습니다.
+Marked as showing a picture problem.	화면에 문제가 있다고 표시했습니다.
+Install Game	게임 설치
+(update)	(업데이트)
+This update needs its base game. Install the base game first, then the update.	이 업데이트에는 본편이 필요합니다. 본편을 먼저 설치한 뒤 업데이트를 설치하세요.
+This version is already installed in %s.	이 버전은 이미 %s에 설치되어 있습니다.
+Keep Installation	설치 유지
+Reinstall	다시 설치
+Installation Location	설치 위치
+Installed versions stay together, so this goes to %s. Use Move Game Installation to change it.	설치한 버전은 한곳에 모아 두므로 %s에 설치합니다. 바꾸려면 게임 설치 옮기기를 쓰세요.
+Your default location, %s, cannot take this installation.	기본 위치 %s에는 설치할 수 없습니다.
+Your default location is not available right now.	기본 위치를 지금 쓸 수 없습니다.
+Internal storage does not have enough free space, so %s is selected.	내부 저장소의 빈 공간이 모자라 %s을(를) 골랐습니다.
+No storage is available.	쓸 수 있는 저장소가 없습니다.
+Required space	필요한 공간
+More space needed	더 필요한 공간
+Space remaining after installation	설치 후 남는 공간
+A game file is 4 GB or larger and this storage uses FAT32, which cannot hold it. Choose another location.	게임 파일 중 4 GB 이상인 것이 있는데 이 저장소는 FAT32라 담을 수 없습니다. 다른 위치를 고르세요.
+Your saves and settings will remain on internal storage	세이브와 설정은 내부 저장소에 남습니다
+Game files are kept in a folder managed by the app and are normally removed when the app is uninstalled.	게임 파일은 앱이 관리하는 폴더에 두며, 보통 앱을 삭제하면 함께 지워집니다.
+Recommended	추천
+Removable storage	이동식 저장소
+Read-only	읽기 전용
+Cannot hold a game file of 4 GB or more (FAT32)	4 GB 이상인 게임 파일을 담을 수 없음 (FAT32)
+%s more space needed	%s 더 필요
+%s free	%s 남음
+%s used	%s 사용
+of %s	/ %s
+Internal Storage	내부 저장소
+SD Card	SD 카드
+USB Storage	USB 저장소
+Removable Storage	이동식 저장소
+Ask every time	매번 묻기
+Saved storage (not available now)	저장해 둔 저장소 (지금은 쓸 수 없음)
+Default Installation Location	기본 설치 위치
+Selected first for new installations. Every installation still asks.	새로 설치할 때 먼저 선택됩니다. 설치할 때마다 확인은 합니다.
+Game Storage	게임 저장소
+unavailable	사용 불가
+Calculating...	계산 중...
+Installed game size	설치된 게임 크기
+Available space	사용 가능한 공간
+Move Game Installation	게임 설치 옮기기
+Moves every installed version together, without the original package. Your saves and settings stay on internal storage.	원본 패키지 없이 설치된 버전을 모두 함께 옮깁니다. 세이브와 설정은 내부 저장소에 남습니다.
+Move...	옮기기...
+An earlier move was interrupted. It is finished when its storage is available.	이전에 옮기던 작업이 중단됐습니다. 그 저장소를 쓸 수 있게 되면 마무리합니다.
+To	옮길 곳
+No other storage is available.	다른 저장소가 없습니다.
+Game size	게임 크기
+The game stays where it is until the copy is complete and verified.	복사와 확인이 끝날 때까지 게임은 지금 위치에 그대로 있습니다.
+Move Game	게임 옮기기
+Change Location	위치 바꾸기
+The storage at the game's location does not hold this game installation.	게임 위치의 저장소에 이 게임 설치가 없습니다.
+The game storage setting cannot be read.	게임 저장소 설정을 읽을 수 없습니다.
+The SD card containing your game installation is not available.	게임이 설치된 SD 카드를 쓸 수 없습니다.
+The storage containing your game installation is not available.	게임이 설치된 저장소를 쓸 수 없습니다.
+Your saves and settings remain on internal storage	세이브와 설정은 내부 저장소에 남아 있습니다
+Game storage unavailable	게임 저장소를 쓸 수 없음
+Preparing the move	옮길 준비 중
+Copying the game files	게임 파일 복사 중
+Verifying the copy	복사본 확인 중
+Activating the new location	새 위치 적용 중
+Removing the old copy	이전 복사본 삭제 중
+about %s left	약 %s 남음
+Checking game storage...	게임 저장소 확인 중...
+Reading the selected game...	선택한 게임을 읽는 중...
+Reading the selected folder...	선택한 폴더를 읽는 중...
+This game cannot be installed	이 게임은 설치할 수 없습니다
+The selected storage cannot be used.	선택한 저장소를 쓸 수 없습니다.
+Choose the game folder again.	게임 폴더를 다시 고르세요.
+Game installation moved.	게임 설치를 옮겼습니다.
+Game installation moved. The old copy is removed when its storage is available.	게임 설치를 옮겼습니다. 이전 복사본은 그 저장소를 쓸 수 있을 때 지웁니다.
+Move cancelled. The game stays where it was.	옮기기를 취소했습니다. 게임은 원래 자리에 있습니다.
+Not enough free space on the destination. The game stays where it was.	옮길 곳의 빈 공간이 모자랍니다. 게임은 원래 자리에 있습니다.
+The destination cannot hold a game file of 4 GB or more (FAT32). The game stays where it was.	옮길 곳에 4 GB 이상인 게임 파일을 담을 수 없습니다 (FAT32). 게임은 원래 자리에 있습니다.
+The storage became unavailable. The game stays where it was.	저장소를 쓸 수 없게 됐습니다. 게임은 원래 자리에 있습니다.
+Finish the current operation before moving the game.	게임을 옮기기 전에 진행 중인 작업을 끝내세요.
+The move failed. The game stays where it was.	옮기지 못했습니다. 게임은 원래 자리에 있습니다.
+Install Again...	다시 설치...
+The game files on the missing storage cannot be moved while it is absent. To play now, install the game again from its package or folder and choose the new location before anything is written.	빠진 저장소에 있는 게임 파일은 그 저장소가 없는 동안 옮길 수 없습니다. 지금 플레이하려면 패키지나 폴더로 게임을 다시 설치하고, 파일을 쓰기 전에 새 위치를 고르세요.
+The installation on the missing storage is not deleted. It stays the active one until the new installation is complete, and you can remove it later when that storage is back.	빠진 저장소에 있는 설치는 지우지 않습니다. 새 설치가 끝날 때까지 그 설치가 사용 중으로 남으며, 저장소가 돌아오면 나중에 지울 수 있습니다.
+The installation on %s is kept and is not transferred. You can remove it when that storage is available again.	%s에 있는 설치는 그대로 두고 옮기지 않습니다. 그 저장소를 다시 쓸 수 있을 때 지울 수 있습니다.
+An earlier installation is kept on %s, which is not available. It can be removed when that storage is back.	%s에 이전 설치가 남아 있지만 지금은 쓸 수 없습니다. 저장소가 돌아오면 지울 수 있습니다.
+An earlier installation is kept on %s. Removing it frees its space; your saves and settings are not affected.	%s에 이전 설치가 남아 있습니다. 지우면 공간이 생기며, 세이브와 설정에는 영향이 없습니다.
+Remove the old copy of the game?	이전 게임 복사본을 지울까요?
+Old game copy	이전 게임 복사본
+Remove...	지우기...
+Remove Old Copy	이전 복사본 지우기
+Old copy removed.	이전 복사본을 지웠습니다.
+The old copy could not be removed.	이전 복사본을 지우지 못했습니다.
+Removing the old copy...	이전 복사본 지우는 중...)KO";
 
 } // namespace dcp::localization

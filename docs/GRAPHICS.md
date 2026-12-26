@@ -108,6 +108,37 @@ and rect lists keep tessellation. A draw whose indices are outside mapped GPU me
 without stream buffer space draws nothing and logs `Quad lists: triangles route skipped a draw` (at most eight times).
 The pipeline key carries the route, so pipelines of different routes are never shared.
 
+### Vertex input on Adreno X2-45
+
+The renderer normally sets each draw's vertex formats and strides with `VK_EXT_vertex_input_dynamic_state`. In the
+Issue #84 screenshots (Windows, Adreno X2-45, driver 512.879), a full-screen overlay with a constant 8-bit vertex colour
+shows a colour that rises linearly from 0 to saturation inside one triangle, with a slope that points to a vertex value
+far above 1.0. The cause is not proven:
+
+- **Likely**: the vertex is read with another draw's format. An 8-bit integer divided by 255 cannot exceed 1.0 when it is
+  loaded with its own format, and yuzu found this extension broken on other Qualcomm drivers.
+- **Possible**: the value is loaded correctly and damaged later, between the driver's tessellation stages, in
+  interpolation or in the fragment shader. The bound above says nothing about those stages.
+  `DCP_QUAD_LIST_ROUTE=triangles` takes tessellation out.
+- **Unlikely**: blending, a feedback loop, old target contents or a missing barrier. One constant-colour translucent draw
+  does not turn them into a linear ramp that follows the triangle, and the log had no snapshot or feedback hazard. They
+  are not excluded.
+
+With Qualcomm's own Windows driver on that GPU, the renderer therefore leaves the extension off and puts formats and
+strides in each pipeline, the path it already had for drivers without the extension. Such pipelines use their own cache
+folder (suffix `-svi`). Every other GPU and driver, Android included, keeps dynamic vertex input. The log says which one
+is used and why in `GPU: vertex input static|dynamic (...)`, with the vendor, device and driver ids.
+`DCP_VERTEX_INPUT=static` or `dynamic` forces one for a comparison; `dynamic` cannot turn on an extension the driver
+lacks, and any other value is ignored and named in that line. A pipeline from disk is used only when its vertex formats
+and strides agree with its key and with the vertex input in use. Pipelines that cannot be created are logged as
+`Pipeline creation: failure N (...)`, at most eight times, and bug reports keep those lines.
+
+The GPU tests draw the overlay's state (patches from a quad list, 8-bit integer colour, source alpha blending) among
+triangle fans with other formats and strides, for 32 frames and across a reload of the driver's pipeline cache, with
+every vertex input mode the device has, and compare each pixel with a computed one. They use equivalent shaders, not the
+game's, and show the driver's defect only on an affected driver. That this ends the flashing on the X2-45 is not yet
+confirmed on that hardware.
+
 The shader recompiler follows GCN for float NaN inputs (shadPS4 #5257): `V_MIN/MAX_F32`, `V_MIN3/MAX3_F32` return the
 operand that is not NaN (SPIR-V `NMin`/`NMax`), `V_MED3_F32` is `V_MIN3_F32` when an input is NaN, and the clamp output
 modifier turns NaN into 0 when the shader's `DX10_CLAMP` bit is set (otherwise it stays `FClamp`). Unordered compares
@@ -126,8 +157,9 @@ A summary has the draws seen (direct, indirect, indexed, classified, unclassifie
 and pipelines, unique pipelines, blending, snapshots, feedback hazards, interpolation use, pipelines whose depth or
 colour format fell back, the route (interpolation, static pipeline state, vertex input, feedback loop) and the quad list
 route: the one requested and the one in effect, the direct quad draws of each route and the indirect ones the indexed
-triangles route left on tessellation. The
-startup `Host: process x86-64, native ARM64 (x86-64 emulation)` line tells a Windows on Arm (or translated Linux) machine
+triangles route left on tessellation, then `fixed_vertex_input_draws` and `fixed_vertex_input_pipes`, the draws and
+pipelines that hold their own vertex formats.
+The startup `Host: process x86-64, native ARM64 (x86-64 emulation)` line tells a Windows on Arm (or translated Linux) machine
 from an x86-64 one; its `CPU:` line then names the translator's virtual processor.
 
 ## Presentation
@@ -149,6 +181,10 @@ or saving fade, or the fixed-screen transition fallback below, is active for the
 (`dcpgpu_ultrawide_side_mask`, a frame-scoped flag read in `PresentUltrawideSideMask`); the areas are
 `gpu/shim/dcp_ultrawide_sides.h`'s `SidesOf`, empty at 16:9 or narrower. The centre, and the crest or scene behind
 it, are untouched.
+
+On a target taller than 16:9 with True Aspect Ratio, `Presenter::PrepareFrame` blacks out the rows the game's world does not
+fill (`HiddenRows`) in the finished frame, after the post-process pass and before any path to the screen. The rows come from
+the game's hooks once per frame (`dcpgpu_present_rows`). The OpenGL presenter, which also serves Direct3D 11, does the same.
 
 Swapchain recreation (a window resize, F11, a display mode or VSync change) waits for the device under the queue submission
 lock, because the GPU command thread keeps submitting meanwhile. The overlay's redraw of the last frame takes that frame
@@ -294,12 +330,53 @@ match stays off on its own and the log line says which:
   plates, ornaments, menus, the fade's crest, text) and every y is left as it is. Each written polygon is remembered, so
   it is never extended twice whatever the animation's matrix, and a reloaded model is extended again.
 
+## True Aspect Ratio
+
+A target of 16:10, 4:3 or 5:4 squeezes the picture because the same two canvases, 812 × 456 and 1280 × 720, always cover
+the whole target. With `true_aspect_ratio` on, the canvases keep their width and shape and the target shows what lies above
+and below them (Vert+). Growth is the target's height per width over 16:9's, computed from the real render target: × 1.1111
+at 16:10, × 1.3333 at 4:3, × 1.4222 at 5:4.
+
+It uses True Ultrawide's hooks (`src/ultrawide_hooks.c`) without its widened projection, and only for these shapes: with 16:9,
+21:9 and 32:9 nothing of it runs. Everything happens in the frame commit's copy of each pass, so the game's own passes, camera,
+view rectangle, spawns and limits stay those of 16:9.
+
+- **Passes**: each copy's projection, view-projection and window matrices get their y scaled by 1 / growth about the centre.
+  Circles stay circles, and the HUD keeps its 16:9 size and places. Pass 0x29, which is the target's own pixels, is left alone.
+- **Gameplay** (the playfield layer drew, or the stage is wider than one view): the taller view is centred on the region when it
+  is taller than the region, and otherwise moves only as far as the floor or ceiling needs. The 16:9 view always stays inside
+  it, so nobody the game shows is cut. The move is eased where the region's height steps and immediate on a camera cut. Each
+  layer moves with its own parallax. Rows past the region's art are clipped in the world passes and black on screen.
+- **Fixed pictures** (one-screen stages without a playfield, the route map, the town map, the title, menus, the opening, the
+  endings and the credits): the world and the screen passes are clipped to the centred 16:9 rows. The game has no prerendered
+  video files; these scenes are drawn as models, so they keep their proportions like the rest.
+- **Full-width pieces**: fades, menu dims, cinematic bars and flat backings that cross the whole 16:9 and touch its top or
+  bottom edge continue to the frame's edge. Everything else keeps its place.
+- **Points on the world**: the game places health bars, names, prompts and arrows by converting a point from one pass to
+  another with its own passes. `src/pass_points.c` hooks that function, found by signature from the pointer's draw on every
+  build, and converts between the world and the screen through what is drawn. It serves Advanced Camera and its zooms in every
+  shape too (issue #105).
+- **Input**: the mouse, the trackpad, PS Vita Direct Touch and the hand pointer go through the same conversion in reverse, also
+  in the rows above and below the 16:9. A finger that lands on black rows is ignored; a drag that starts on the picture can end
+  there.
+
+If the hooks do not all verify in an executable, the game renders 16:9 instead and Presentation letterboxes it; the log says
+so. The render height is the Render resolution's, so fewer pixels are drawn than at 16:9 of the same height, but more of the
+stage is inside them.
+
+**Limitations.** How much of the taller view has art depends on the stage. In an offline measurement of 123
+stages, art covered every shown row in 98.5% of the positions checked at 16:9 and 16:10 and in 97% at 4:3 and 5:4, and the stage's
+own height filled on average 99.5% of the frame at 16:10, 95% at 4:3 and 90% at 5:4; the rest is black. Objects the game itself removes or wakes up near its own
+view can appear or vanish inside the extra rows, because their timing is not changed. World indicators use the previous tick's
+view, so they can trail by one frame during a fast camera move. The other players' hand pointers online are placed for
+their own 16:9 view. The fixed pictures above are not extended: they have no art past 16:9.
+
 ## Advanced Camera
 
 `camera_mode` (Original, Stable, Follow Player) and `camera_zoom` (Dynamic, 50%, 75%, 85%, 100%, 125%) in `dcp.ini`;
 both default to Original and Dynamic, where nothing changes. The Options menu (F1, Display page) switches both while
-playing. Code: `src/advanced_camera.c`, sharing True Ultrawide's camera view and frame commit hooks
-(`src/ultrawide_hooks.c`).
+playing. Code: `src/advanced_camera.c`, sharing the camera view and frame commit hooks of True
+Ultrawide and True Aspect Ratio (`src/ultrawide_hooks.c`).
 
 **The game's camera.** Each simulation tick the camera task (CUSA10454 1.00 `0x11890`) builds its view rectangle
 (`0x10ac0`) and then the view of every stage layer's pass (`0x110b0`). The rectangle starts at 812 × 456 world units
@@ -344,13 +421,16 @@ width; for each pass the world move comes first and True Ultrawide's clip-space 
 scale and True Ultrawide on the canvas width, so neither is applied twice. True Ultrawide's one-screen pictures are
 fixed screens for both.
 
+**True Aspect Ratio.** Advanced Camera settles its centre and zoom for the 16:9 view first; the taller view is then built
+around that result and kept inside the region, so every mode and zoom combines with 16:10, 4:3 and 5:4.
+
 **Native frames.** The camera is decided once per simulation tick; the render thread's extra frames interpolate the
 moved parts in screen space as before, and its camera-cut test sees the presented matrices, so a jump is not smeared.
 
 **Limitations.** Objects the game culls because they are outside its own view (map records past the 50-unit margin)
 can appear late at the edges of a wider or offset view. A view wider than the region's art (the corridor's art above or
-below, far background layers) can show their ends at 50% in some stages. World-space indicators drawn in screen passes
-from the game's view, absolute touch (PS Vita Direct Touch) and the game's Absolute cursor modes keep the game's framing.
+below, far background layers) can show their ends at 50% in some stages. World-space indicators, absolute touch (PS Vita Direct
+Touch) and the cursor follow the presented camera (`src/pass_points.c`), the indicators one tick behind it.
 Fixed zoom changes the reach of the camera but not the movement limits: players are still held inside the game's own
 view. Local co-op keeps one shared screen.
 
@@ -399,4 +479,5 @@ The PS4 runtime's own environment variables, for testing and diagnosis:
 | `DCP_STRICT_HANDLES` | Invalid Windows handle use raises an exception (fault report) |
 | `DCP_EMULATE_LZCNT` | Rewrites the game's LZCNT instructions even on a processor that has LZCNT, to test the path used without it |
 | `DCP_DMEM_MB` | Direct memory reported to the game, raised above the retail 5056 MiB (up to 16384) |
+| `DCP_VERTEX_INPUT` | `static` or `dynamic` forces where Vulkan vertex formats and strides come from (automatic otherwise) |
 | `DCP_LAUNCHER_SHOTS` | Used by `tests/launcher_shots.cpp`: renders the launcher pages into PNGs and quits |

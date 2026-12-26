@@ -54,11 +54,14 @@ extern "C" void dcp_android_game_settings_read(const char* settings_file, DcpAnd
     out->japanese_menu_buttons = values.japanese_menu_buttons.load() ? 1 : 0;
     out->unlock_gallery = values.unlock_gallery.load() ? 1 : 0;
     out->ai_companion_cooking = values.ai_companion_cooking.load() ? 1 : 0;
+    out->stop_cooking_timer = values.stop_cooking_timer.load() ? 1 : 0;
     out->boss_battle = values.enable_boss_battle.load() ? 1 : 0;
     out->true_ultrawide = values.true_ultrawide.load() ? 1 : 0;
+    out->true_aspect_ratio = values.true_aspect_ratio.load() ? 1 : 0;
     out->skip_offers = (values.story_skip_offer.load() ? 1u : 0u) | (values.tutorial_skip_offer.load() ? 2u : 0u);
     out->endgame = (values.unlock_labyrinth.load() ? 1u : 0u) | (values.unlock_ultimate_tower.load() ? 2u : 0u);
     out->render_resolution = dcp_resolution_index(values.render_resolution.c_str());
+    out->aspect_auto = dcp_aspect_is_auto(values.aspect_ratio.c_str());
     out->aspect_ratio = dcp_aspect_index(values.aspect_ratio.c_str());
     ReadCheats(path.c_str(), out);
 }

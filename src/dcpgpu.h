@@ -24,6 +24,7 @@ typedef struct {
 #define DCP_GPU_FEATURE_BOSS_BATTLE (1u << 4)
 #define DCP_GPU_FEATURE_ADVANCED_CAMERA (1u << 5)
 #define DCP_GPU_FEATURE_AI_COMPANION_COOKING (1u << 6)
+#define DCP_GPU_FEATURE_STOP_COOKING_TIMER (1u << 7)
 /* 1 when a video core is linked in, 0 for the stub. */
 int dcpgpu_available(void);
 /* Registers kernel event queues (needed with or without graphics). */
@@ -102,6 +103,9 @@ uint64_t dcpgpu_latency_press_ns(void);
 /* 1 while the final presenter should black out the ultrawide side extensions for the frame being built: the real
  * loading/saving fade is drawn, or the fixed-screen transition fallback is active. Set once per guest frame. */
 void dcpgpu_ultrawide_side_mask(int wanted);
+/* The rows of the game's picture to show, as fractions of its height from the top; the rest is black. 0 and 1 show it
+ * all. Set once per guest frame on a target taller than 16:9 (True Aspect Ratio). */
+void dcpgpu_present_rows(float top, float bottom);
 /* One title menu update (the menu cursor, -1 when the scene is not the title's); presenter telemetry. */
 void dcpgpu_debug_title_tick(int cursor);
 

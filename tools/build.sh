@@ -2,12 +2,12 @@
 # Builds dragons_crown_pro on Linux x86_64 incrementally (Clang, CMake + Ninja): the Linux counterpart of tools/build.ps1.
 # Defaults to RelWithDebInfo. The AppImage uses Release.
 #
-#   tools/build.sh            build build/cmake/linux/bin/dragons_crown_pro
+#   tools/build.sh            build build/cmake/linux/bin/dragons_crown_pro (in UbuntuBuild: $UB_WORK/build/cmake/linux-checkout)
 #   tools/build.sh --verbose  print every line in the terminal (without it: one progress area and a report, with the
 #                              complete output under build/logs/validation, latest/summary.txt)
 #   tools/build.sh --validate-all  the incremental build and the headless tests, with the Android checks Linux can run;
 #                              the Android packages are built on Windows only (tools\test.ps1 -AndroidAll)
-#   tools/build.sh --clean    delete build/cmake/linux first
+#   tools/build.sh --clean    delete that build tree first
 #   tools/build.sh --release  build with the Release configuration
 #   tools/build.sh --test     also build and run the focused tests (--keep-image: without updating the boot image)
 #   tools/build.sh --test-only build and run the headless release tests without building the game or updating the image
@@ -21,20 +21,29 @@
 #                              copy kept before replacing, file state after a rollback, the Appearance Editor after every
 #                              import and restore) with the Editor, Save page, online appearance, overlay, launcher language
 #                              and parity tests (no game build)
-#   tools/build.sh --appearance-poses build and run the issue #107 appearance regression (Teleport effect hooks, part
-#                              ownership in every pose of the Sorceress, Amazon and Dwarf) with the online appearance
-#                              tests and the supported-build parity tests (no game build)
+#   tools/build.sh --appearance-poses build and run the issue #107 appearance regression (effect, Teleport and
+#                              thrown weapon hooks, part ownership in every pose, thrown weapon textures) with the
+#                              online appearance tests and the supported-build parity tests (no game build)
 #   tools/build.sh --launcher build and run only the launcher tests (no game build)
 #   tools/build.sh --android-storage build and run only the Android Game Storage tests: installation and storage, package
 #                              unpacking, launcher, Android Java parts and package validator (no game build)
 #   tools/build.sh --recomplauncher build and run the headless launcher, updater and manifest tests
 #   tools/build.sh --steam-deck-input build and run only the Steam Deck input tests (no game build)
 #   tools/build.sh --vulkan-pipeline  build and run only the Vulkan pipeline and presenter tests (no game build)
+#   tools/build.sh --vulkan-compatibility build the video core and run the Vulkan compatibility, vertex input, pipeline cache,
+#                              renderer selection and bug report tests (no game build)
 #   tools/build.sh --native-frames    build and run only the native high refresh rate, frame pacing, present and
 #                              supported-build parity tests (no game build)
 #   tools/build.sh --character-highlight build and run only the Character Highlight tests (no game build)
 #   tools/build.sh --ai-cooking       rebuild and run only the AI Companion Cooking tests with every research image required,
 #                              the recipe catalog check and the supported-build parity contract (no game build)
+#   tools/build.sh --cooking          rebuild and run only the cooking tests: Stop Cooking Timer, AI Companion Cooking,
+#                              the Options menu and the supported-build parity contract (no game build)
+#   tools/build.sh --aspect-ratio     rebuild and run only the aspect ratio tests: True Aspect Ratio with every research image
+#                              required, True Ultrawide, Advanced Camera, presentation, cursor, mouse, touchscreen, launcher,
+#                              Options menu and the supported-build parity contract (no game build)
+#   tools/build.sh --character-integrity rebuild and run only the Character Integrity, save-data, cheat, editor identity,
+#                              Leaderboards and Boss Battle tests and compile the game side of them (no game build)
 #   tools/build.sh --localization     build and run only the localization and text tests (no game build)
 #   tools/build.sh --korean-localization build and run only the Korean Menu & Subtitles tests (no game build)
 #   tools/build.sh --manual-visual    build and run only the PT-BR manual visual tests (no game build)
@@ -44,9 +53,11 @@
 set -euo pipefail
 [[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project dcp --config test -- bash "$0" "$@"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-build_dir=$root/build/cmake/linux
+# shellcheck source=_linux_build.sh
+. "$root/tools/_linux_build.sh"
+build_dir=$(linux_build_dir "$root")
 config=RelWithDebInfo
-clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 native_frames=0 ai_cooking=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
+clean=0 test=0 test_only=0 image=0 keep_image=0 editor=0 save_page=0 appearance_store=0 appearance_poses=0 launcher=0 steam_deck_input=0 vulkan_pipeline=0 vulkan_compatibility=0 native_frames=0 ai_cooking=0 cooking=0 aspect_ratio=0 character_integrity=0 localization=0 korean=0 manual_visual=0 run=0 recomp=0 android_storage=0 character_highlight=0
 loader_args=()
 original_args=("$@") verbose=0 validate_all=0
 while (($#)); do
@@ -67,15 +78,19 @@ while (($#)); do
         --recomplauncher) recomp=1 ;;
         --steam-deck-input) steam_deck_input=1 ;;
         --vulkan-pipeline) vulkan_pipeline=1 ;;
+        --vulkan-compatibility) vulkan_compatibility=1 ;;
         --native-frames) native_frames=1 ;;
         --ai-cooking) ai_cooking=1 ;;
+        --cooking) cooking=1 ;;
+        --aspect-ratio) aspect_ratio=1 ;;
+        --character-integrity) character_integrity=1 ;;
         --character-highlight) character_highlight=1 ;;
         --android-storage) android_storage=1 ;;
         --localization) localization=1 ;;
         --korean-localization) korean=1 ;;
         --manual-visual) manual_visual=1 ;;
         --run) run=1; shift; loader_args=("$@"); break ;;
-        -h|--help) sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,51p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -114,7 +129,7 @@ if [[ -z ${DCP_VALIDATION_CHILD:-} ]] && ((!run)) && { ((validate_all)) || [[ -z
     else
         kind=build
         ((!(test || editor || save_page || appearance_store || appearance_poses || launcher || recomp || steam_deck_input ||
-            vulkan_pipeline || native_frames || ai_cooking || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
+            vulkan_pipeline || vulkan_compatibility || native_frames || ai_cooking || cooking || aspect_ratio || character_integrity || localization || korean || manual_visual || android_storage || character_highlight))) || kind=tests
         validation_start "Linux $kind" "$command" 1
         validation_step LINUX "Linux $kind" 14400 "linux-$kind.log" bash "$root/tools/build.sh" ${child_args[@]+"${child_args[@]}"}
     fi
@@ -364,15 +379,23 @@ check_editor() {
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This script builds for Linux x86_64 only (Windows: tools\build.ps1).'
 
-if ((recomp)); then
-    build_dir=${DCP_RECOMPLAUNCHER_BUILD_DIR:-$build_dir}
-    [[ -f $build_dir/build.ninja ]] || die 'Configure a Ninja build before running the RecompLauncher tests.'
+run_manifest_tests() {
+    local log status=0
+    log=$(mktemp) || return 1
+    CC=$cc CXX=$cxx "${DCP_RECOMPLAUNCHER_PYTHON:-python3}" -B "$root/tests/recomplauncher_manifest_tests.py" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
+    if ((status == 0)) && ! grep -q '^GROUP|recomplauncher-manifest|PASS' "$log"; then
+        echo 'FAIL: the manifest tests exited 0 without printing GROUP|recomplauncher-manifest|PASS at the start of a line'
+        status=1
+    fi
+    rm -f -- "$log"
+    return "$status"
+}
+run_recomplauncher_tests() {
     ninja -C "$build_dir" dcp-update-tests dcp-launcher-tests
     "$build_dir/bin/dcp-launcher-tests" headless
     "$build_dir/bin/dcp-update-tests"
-    "${DCP_RECOMPLAUNCHER_PYTHON:-python3}" -B "$root/tests/recomplauncher_manifest_tests.py"
-    exit 0
-fi
+    run_manifest_tests
+}
 
 if ((image)); then
     update_image
@@ -397,6 +420,14 @@ if ((${#missing[@]})); then
 fi
 
 step "Toolchain $($cc --version | head -1), $config"
+
+if ((recomp)) && [[ -n ${DCP_RECOMPLAUNCHER_BUILD_DIR:-} ]]; then
+    build_dir=$DCP_RECOMPLAUNCHER_BUILD_DIR
+    [[ -f $build_dir/build.ninja ]] || die "DCP_RECOMPLAUNCHER_BUILD_DIR has no Ninja build: $build_dir"
+    linux_require_tree "$build_dir" "$cc"
+    run_recomplauncher_tests
+    exit 0
+fi
 
 step 'Video core dependencies (gpu/deps.txt)'
 patches_of() {
@@ -437,11 +468,14 @@ while read -r path url commit; do
     printf '%s' "$expected" > "$dir/.dcp_commit"
 done < "$root/gpu/deps.txt"
 
-((clean)) && { step 'Cleaning build/cmake/linux'; rm -rf "$build_dir"; }
-if ! grep -qs "CMAKE_BUILD_TYPE:STRING=$config" "$build_dir/CMakeCache.txt" || [[ ! -f $build_dir/build.ninja ]]; then
-    step 'Configuring'
-    cmake -S "$root" -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=$config \
-        -DCMAKE_C_COMPILER="$cc" -DCMAKE_CXX_COMPILER="$cxx"
+if ((clean)); then
+    step "Cleaning $build_dir"
+    linux_clean_tree "$build_dir"
+fi
+linux_configure "$root" "$build_dir" "$config" "$cc" "$cxx"
+if ((recomp)); then
+    run_recomplauncher_tests
+    exit 0
 fi
 if ((editor)); then
     step 'Building the Character Editor release tests'
@@ -584,6 +618,23 @@ if ((vulkan_pipeline)); then
     "$build_dir/bin/dcp-frame-pacing-tests"
     exit 0
 fi
+if ((vulkan_compatibility)); then
+    failed=0
+    vulkan_tests=(dcp-vertex-input-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-gpu-compat-tests dcp-pipeline-cache-tests
+                  dcp-issue84-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-incident-tests)
+    step 'Building the video core and the Vulkan compatibility tests'
+    rm -f "${vulkan_tests[@]/#/$build_dir/bin/}"
+    if ! ninja -C "$build_dir" -j 4 dcpgpu; then
+        echo 'GROUP|vulkan-renderer-build|FAIL'
+        exit 1
+    fi
+    echo 'GROUP|vulkan-renderer-build|PASS'
+    ninja -C "$build_dir" -j 4 "${vulkan_tests[@]}"
+    for name in "${vulkan_tests[@]}"; do
+        run_test "$name" "$build_dir/bin/$name" || failed=1
+    done
+    exit "$failed"
+fi
 if ((native_frames)); then
     step 'Building the native high refresh rate tests'
     ninja -C "$build_dir" dcp-native-frames-tests dcp-frame-pacing-tests dcp-present-tests dcp-build-parity-tests
@@ -612,6 +663,83 @@ if ((ai_cooking)); then
         echo 'Cooking recipe catalog: SKIPPED (no python3 or no local CUSA10454 1.00 boot image)'
     fi
     run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
+fi
+if ((cooking)); then
+    failed=0
+    run_test 'Linux build tree tests' bash "$root/tests/linux_build_tree_tests.sh" "$root" || failed=1
+    run_test 'Linux compiler tests' bash "$root/tests/linux_compiler_tests.sh" "$root" || failed=1
+    step 'Building the cooking tests'
+    rm -f "$build_dir/bin/dcp-cooking-timer-tests" "$build_dir/bin/dcp-ai-cooking-tests" "$build_dir/bin/dcp-options-menu-tests" \
+        "$build_dir/bin/dcp-build-parity-tests"
+    ninja -C "$build_dir" -j 4 dcp-cooking-timer-tests dcp-ai-cooking-tests dcp-options-menu-tests dcp-build-parity-tests
+    run_test 'Stop Cooking Timer tests (held decrement, camp observer, every build, integrity, online refusal)' \
+        "$build_dir/bin/dcp-cooking-timer-tests" --require-images || failed=1
+    run_test 'AI Companion Cooking tests (simulated camps, native hooks, research images required, eight-build matrix)' \
+        "$build_dir/bin/dcp-ai-cooking-tests" --require-images || failed=1
+    run_test 'Options menu tests' "$build_dir/bin/dcp-options-menu-tests" || failed=1
+    run_test 'Supported-build parity contract' "$build_dir/bin/dcp-build-parity-tests" contract || failed=1
+    exit "$failed"
+fi
+if ((aspect_ratio)); then
+    failed=0
+    aspect_tests=(dcp-true-aspect-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ultrawide-sides-tests dcp-options-menu-tests
+                  dcp-touchscreen-steamos-tests dcp-touch-absolute-tests dcp-steam-deck-trackpad-tests dcp-mouse-tests dcp-cursor-tests
+                  dcp-present-tests dcp-narrow-water-reader-tests dcp-launcher-tests dcp-build-parity-tests)
+    run_test 'Linux build tree tests' bash "$root/tests/linux_build_tree_tests.sh" "$root" || failed=1
+    run_test 'Linux compiler tests' bash "$root/tests/linux_compiler_tests.sh" "$root" || failed=1
+    step 'Building the aspect ratio tests'
+    rm -f "${aspect_tests[@]/#/$build_dir/bin/}"
+    ninja -C "$build_dir" -j 4 "${aspect_tests[@]}"
+    for name in "${aspect_tests[@]}"; do
+        arguments=()
+        case $name in
+            dcp-true-aspect-tests) arguments=(--require-images) ;;
+            dcp-launcher-tests) arguments=(true-aspect) ;;
+            dcp-build-parity-tests) arguments=(contract) ;;
+        esac
+        run_test "$name" "$build_dir/bin/$name" "${arguments[@]}" || failed=1
+    done
+    exit "$failed"
+fi
+if ((character_integrity)); then
+    failed=0
+    integrity_tests=(dcp-character-integrity-tests dcp-character-override-tests dcp-savedata-tests dcp-cheats-tests dcp-inventory-editor-tests
+                     dcp-leaderboard-tests dcp-boss-battle-telemetry-tests dcp-boss-battle-tests dcp-cooking-timer-tests dcp-ai-cooking-tests
+                     dcp-save-editor-tests)
+    run_test 'Linux build tree tests' bash "$root/tests/linux_build_tree_tests.sh" "$root" || failed=1
+    run_test 'Linux compiler tests' bash "$root/tests/linux_compiler_tests.sh" "$root" || failed=1
+    step 'Building the Character Integrity tests and the game side of them'
+    rm -f "${integrity_tests[@]/#/$build_dir/bin/}"
+    ninja -C "$build_dir" -j 4 "${integrity_tests[@]}" CMakeFiles/dragons_crown_pro.dir/src/boss_battle_telemetry_service.cpp.o \
+        CMakeFiles/dragons_crown_pro.dir/src/boss_battle_hook.c.o CMakeFiles/dragons_crown_pro.dir/src/cheat_hooks.cpp.o
+    lobby_url=${DCP_INTEGRITY_LOBBY:-${DCP_TEST_LOBBY:-}}
+    run_test 'Development lobby lifecycle tests' bash "$root/tests/dev_lobby_tests.sh" "$root" || failed=1
+    # shellcheck source=_dev_lobby.sh
+    . "$root/tools/_dev_lobby.sh"
+    if [[ -n $lobby_url ]]; then
+        echo "Development lobby: $lobby_url (started by tools/test.ps1 and reached through its bridge)"
+    elif ! dev_lobby_available; then
+        echo 'Development lobby: none (no DCP_TEST_LOBBY and no Node.js 22.13 or later); the Tower of Mirages Worker group will not run'
+    elif start_dev_lobby "$root"; then
+        lobby_url=$dev_lobby_url
+    else
+        echo "Development lobby: $dev_lobby_error"
+        failed=1
+    fi
+    for name in "${integrity_tests[@]}"; do
+        arguments=()
+        case $name in
+            dcp-cooking-timer-tests|dcp-ai-cooking-tests) arguments=(--require-images) ;;
+            dcp-save-editor-tests) arguments=(crc) ;;
+        esac
+        if [[ $name == dcp-character-integrity-tests && -n $lobby_url ]]; then
+            DCP_TEST_LOBBY=$lobby_url run_test "$name" "$build_dir/bin/$name" || failed=1
+        else
+            run_test "$name" "$build_dir/bin/$name" "${arguments[@]}" || failed=1
+        fi
+    done
+    stop_dev_lobby
     exit "$failed"
 fi
 if ((manual_visual)); then
@@ -646,8 +774,9 @@ fi
 step 'Building'
 targets=()
 ((test_only)) || targets+=(dragons_crown_pro)
-((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-ai-cooking-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-pixel-diag-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
-ninja -C "$build_dir" "${targets[@]}"
+((test)) && targets+=(dcp-launcher-tests dcp-launcher-startup-tests dcp-korean-localization-tests dcp-runtime-overlay-tests dcp-runtime-file-io-tests dcp-appearance-online-tests dcp-save-editor-tests dcp-save-page-tests dcp-inventory-editor-tests dcp-character-override-tests dcp-character-integrity-tests dcp-test-progress-tests dcp-discord-tests dcp-build-diagnostics-tests dcp-executable-identity-tests dcp-game-install-tests dcp-build-parity-tests dcp-default-message-tests dcp-feature-sites-tests dcp-trophy-tests dcp-trophy-notice-tests dcp-incident-tests dcp-incident-upload-tests dcp-cheats-tests dcp-kraken-fix-tests dcp-party-pass-guard-tests dcp-native-frames-tests dcp-touch-absolute-tests dcp-voice-tests dcp-system-type-tests dcp-party-tests dcp-thread-lifecycle-tests dcp-comms-tests dcp-comms-session-tests dcp-comms-session-runtime-tests dcp-comms-wheel-ui-tests dcp-runtime-tests dcp-sigpipe-tests dcp-text-tests dcp-savedata-tests dcp-tiling-tests dcp-renderer-selection-tests dcp-opengl-backend-tests dcp-opengl-perf-tests dcp-cursor-tests dcp-mouse-tests dcp-touchscreen-steamos-tests dcp-steam-deck-trackpad-tests dcp-window-tests dcp-sdl-compat-tests dcp-pad-face-tests dcp-pad-runtime-tests dcp-present-tests dcp-frame-pacing-tests dcp-copy-pool-tests dcp-irq-controller-tests dcp-options-menu-tests dcp-amd-water-tests dcp-pipeline-cache-tests dcp-gpu-compat-tests dcp-vulkan-compat-tests dcp-vulkan-compat-gpu-tests dcp-vertex-input-tests dcp-issue84-tests dcp-water-diag-tests dcp-narrow-water-reader-tests dcp-ultrawide-tests dcp-advanced-camera-tests dcp-true-aspect-tests dcp-ai-cooking-tests dcp-cooking-timer-tests dcp-ultrawide-sides-tests dcp-isa-tests dcp-guest-cpu-tests dcp-guest-hook-call-tests dcp-videoout-tests dcp-srt-program-tests dcp-equeue-boot-tests dcp-vulkan-smoke-model-tests dcp-android-host-model-tests dcp-android-pad-tests dcp-pixel-diag-tests dcp-audio-frames-tests dcp-crypto-tests dcp-android-install-tests dcp-pkg-extract-tests dcp-module-history-tests dcp-update-tests dcp-update-network-tests dcp-net-tests dcp-online-hle-tests dcp-online-builds-tests dcp-skip-offers-tests dcp-item-attack-cap-tests dcp-skip-intro-tests dcp-character-highlight-tests dcp-gallery-unlock-tests dcp-endgame-unlocks-tests dcp-boss-battle-tests dcp-boss-battle-text-tests dcp-boss-battle-record-tests dcp-boss-battle-telemetry-tests dcp-leaderboard-tests dcp-boss-battle-menu-tests dcp-boss-battle-online-tests dcp-boss-battle-visitor-lifecycle-tests dcp-boss-battle-handoff-tests dcp-boss-battle-early-story-handoff-tests dcp-early-story-tests dcp-menu-buttons-tests dcp-exit-game-tests dcp-title-layout-tests dcp-rtc-tests dcp-simulate-crash-tests dcp-fatal-stop-tests dcp-sampler-lifetime-tests)
+# A validation reports every compile error of the run, not only the first.
+ninja -C "$build_dir" ${DCP_VALIDATION_CHILD:+-k 0} "${targets[@]}"
 loader=$build_dir/bin/dragons_crown_pro
 if ((!test_only)); then
     [[ -x $loader ]] || die "Missing $loader"
@@ -659,14 +788,20 @@ if ((test)); then
     failure_logs=$root/build/test-history/failures
     mkdir -p "$failure_logs"
     rm -f -- "$failure_logs"/linux-*.log
+    images=()
+    ((${DCP_REQUIRE_IMAGES:-0})) && images=(--require-images)
     start_editor
     run_test 'build.sh test-run function tests (a failing group does not hide the others, the summary, an unfinished editor run)' bash "$root/tests/build_sh_tests.sh" "$root"
+    run_test 'Linux build tree tests (toolchain identity, failed configure, every selector)' bash "$root/tests/linux_build_tree_tests.sh" "$root"
+    run_test 'Linux compiler tests (discovery, network and launcher scripts without g++, no compiler at all)' bash "$root/tests/linux_compiler_tests.sh" "$root"
+    run_test 'development lobby and WSL relay lifecycle tests (normal end, failure, signals, busy port, independent runs)' bash "$root/tests/dev_lobby_tests.sh" "$root"
     run_test 'validation report tests (tools/_validation.sh on synthetic steps: results, logs, redaction, timeout, interruption)' bash "$root/tests/validation_sh_tests.sh" "$root"
     run_test 'launcher tests' "$build_dir/bin/dcp-launcher-tests"
     run_test 'launcher startup without Vulkan tests' "$build_dir/bin/dcp-launcher-startup-tests"
     run_test 'Korean localization tests (USA and Europe profiles, corpus, Hangul atlas and glyph table)' "$build_dir/bin/dcp-korean-localization-tests"
     run_test 'unsupported-build diagnostics tests' "$build_dir/bin/dcp-build-diagnostics-tests"
     run_test 'canonical executable identity tests' "$build_dir/bin/dcp-executable-identity-tests"
+    run_test 'RecompLauncher manifest tests' run_manifest_tests
     run_test 'game installation tests' "$build_dir/bin/dcp-game-install-tests"
     run_test 'build feature parity tests (contract, update parity, mappings, unknown builds)' "$build_dir/bin/dcp-build-parity-tests"
     run_test 'feature locator tests (Cheats, Voice Language, True Ultrawide)' "$build_dir/bin/dcp-feature-sites-tests"
@@ -705,7 +840,11 @@ if ((test)); then
     run_test 'online appearance tests (recipe, room session, remote textures, seat-aware hooks)' "$build_dir/bin/dcp-appearance-online-tests"
     run_test 'test progress reporter tests' "$build_dir/bin/dcp-test-progress-tests"
     run_test 'F3K8S character stat override tests' "$build_dir/bin/dcp-character-override-tests"
-    run_test 'Character Integrity tests' "$build_dir/bin/dcp-character-integrity-tests"
+    if [[ -n ${DCP_INTEGRITY_LOBBY:-} ]]; then
+        DCP_TEST_LOBBY=$DCP_INTEGRITY_LOBBY run_test 'Character Integrity tests' "$build_dir/bin/dcp-character-integrity-tests"
+    else
+        run_test 'Character Integrity tests' "$build_dir/bin/dcp-character-integrity-tests"
+    fi
     run_test 'Save page tests' "$build_dir/bin/dcp-save-page-tests"
     run_test 'Inventory Editor tests' "$build_dir/bin/dcp-inventory-editor-tests"
     run_test 'cursor visibility tests' "$build_dir/bin/dcp-cursor-tests"
@@ -721,17 +860,16 @@ if ((test)); then
     run_test 'pipeline cache tests (seal, identity, warm-up mode, recovery, build gate)' "$build_dir/bin/dcp-pipeline-cache-tests"
     run_test 'GPU compatibility tests (interpolation route, integer fix, dynamic state, feedback loop, mixed samples)' "$build_dir/bin/dcp-gpu-compat-tests"
     run_test 'Vulkan compatibility tests (profiles, API negotiation, extension equivalents, fallbacks, synchronization2 conversion, render pass emulation, probe, launcher row)' "$build_dir/bin/dcp-vulkan-compat-tests"
-    if ((test_only)); then
-        printf 'Vulkan compatibility GPU tests: SKIPPED (--test-only)\n'
-    else
-        run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks and quad list interpolation on both quad routes on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
-    fi
-    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route)' "$build_dir/bin/dcp-issue84-tests"
+    run_test 'Vulkan compatibility GPU tests (headless render pass, legacy barrier, descriptor set, rect/quad list tessellation fallbacks, quad list interpolation on both quad routes and the menu overlay draw sequences in every vertex input mode on this GPU; SKIPPED without one)' "$build_dir/bin/dcp-vulkan-compat-gpu-tests"
+    run_test 'vertex input tests (production selection, pipeline key, prepared draws, cache entries, Vulkan commands and draw sequences; no device)' "$build_dir/bin/dcp-vertex-input-tests"
+    run_test 'Issue #84 Adreno regression tests (feedback snapshot fallback, provoking pass break, static pipeline key audit, cache invalidation, diagnostics, clip distance forwarding, quad list route, vertex input route)' "$build_dir/bin/dcp-issue84-tests"
     run_test 'water diagnostics tests (AMD only, deduplication, cap)' "$build_dir/bin/dcp-water-diag-tests"
     run_test 'narrow water reader tests' "$build_dir/bin/dcp-narrow-water-reader-tests"
     run_test 'True Ultrawide hook tests' "$build_dir/bin/dcp-ultrawide-tests"
     run_test 'Advanced Camera tests' "$build_dir/bin/dcp-advanced-camera-tests"
-    run_test 'AI Companion Cooking tests' "$build_dir/bin/dcp-ai-cooking-tests"
+    run_test 'True Aspect Ratio tests' "$build_dir/bin/dcp-true-aspect-tests" "${images[@]}"
+    run_test 'AI Companion Cooking tests' "$build_dir/bin/dcp-ai-cooking-tests" "${images[@]}"
+    run_test 'Stop Cooking Timer tests' "$build_dir/bin/dcp-cooking-timer-tests" "${images[@]}"
     run_test 'True Ultrawide side area tests' "$build_dir/bin/dcp-ultrawide-sides-tests"
     run_test 'module history tests (crash report)' "$build_dir/bin/dcp-module-history-tests"
     run_test 'MOVBE, BMI1 and LZCNT tests' "$build_dir/bin/dcp-isa-tests"

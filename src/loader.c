@@ -40,6 +40,7 @@
 #include "boss_battle_text.h"
 #include "boss_battle_record.h"
 #include "ai_cooking.h"
+#include "cooking_timer.h"
 #include "boss_battle_telemetry.h"
 #include "combat_hooks.h"
 #include "cyrillic_glyphs.h"
@@ -50,6 +51,7 @@
 #include "comms_bridge.h"
 #include "comms_text.h"
 #include "comms_session.h"
+#include "pass_points.h"
 #include "ultrawide_hooks.h"
 #include "advanced_camera.h"
 #include "voice_hooks.h"
@@ -582,6 +584,27 @@ static int install_true_ultrawide(int requested, const DcpGameBuild *build, cons
            build ? build->label : "unknown game build",detail);
     return effective;
 }
+/* The hooks every taller target needs, checked before the render size is written: without them the game must render 16:9. */
+static int true_aspect_possible(const DcpGameBuild *build, const DcpFeatureSites *located, uint64_t image_size, uint64_t entry) {
+    if (!build || !build->true_ultrawide) return 0;
+    if (!build->features_by_signature) return ultrawide_hooks_can_grow(image,image_size,entry,NULL);
+    return located->ultrawide && ultrawide_hooks_can_grow(image,image_size,entry,&located->ultrawide_sites);
+}
+/* Vert+ for targets narrower than 16:9: True Ultrawide's hooks without its widened projection. */
+static int install_true_aspect(int wanted, const DcpGameBuild *build, const DcpFeatureSites *located, uint64_t image_size,
+                               uint64_t entry, uint8_t *stubs) {
+    if (!wanted) return 0;
+    const double growth=dcp_true_aspect_growth(aspect_ratio,&render_target);
+    char hooks[400]="";
+    ultrawide_hooks_set_growth((float)growth);
+    if (build->features_by_signature)
+        ultrawide_hooks_install_located(image,image_size,entry,&located->ultrawide_sites,stubs,ultrawide_hooks_stub_bytes(),1.0,hooks,sizeof(hooks));
+    else ultrawide_hooks_install(image,image_size,entry,stubs,ultrawide_hooks_stub_bytes(),1.0,hooks,sizeof(hooks));
+    const int effective=ultrawide_hooks_world_ready();
+    printf("DCP: True Aspect Ratio %s (%s, %dx%d, %s): vertical x%.4f, horizontal unchanged; %s\n",effective ? "on" : "failed",
+           aspect_ratio->name,render_target.width,render_target.height,build->label,growth,hooks[0] ? hooks : "hooks installed");
+    return effective;
+}
 static int saved_camera_mode, saved_camera_zoom;
 static int loader_camera_mode(void) { return saved_camera_mode; }
 static int loader_camera_zoom(void) { return saved_camera_zoom; }
@@ -595,13 +618,14 @@ static int install_advanced_camera(int wanted, const DcpGameBuild *build, const 
                                    int live_settings) {
     static const UltrawideCameraBridge bridge = {advanced_camera_observe_camera, advanced_camera_settle,
                                                  advanced_camera_observe_bank,   advanced_camera_commit,
-                                                 advanced_camera_presented,      advanced_camera_present_view_projection};
+                                                 advanced_camera_presented,      advanced_camera_present_view_projection,
+                                                 advanced_camera_shape,          advanced_camera_rows};
     char detail[440]="", hooks[400]="", pointer[240]="", controller[96]="";
     int installed=0;
     if (!wanted || !build) snprintf(detail,sizeof(detail),"not verified for this game build, the original camera stays");
     else if (ultrawide_hooks_world_ready()) {
         installed=1;
-        snprintf(detail,sizeof(detail),"sharing True Ultrawide's camera view and frame commit hooks");
+        snprintf(detail,sizeof(detail),"sharing the aspect ratio's camera view and frame commit hooks");
     } else if (build->features_by_signature) {
         if (!located->ultrawide) snprintf(detail,sizeof(detail),"camera sites not found (%s)",located->ultrawide_failure);
         else if (!ultrawide_hooks_install_world_located(image,image_size,entry,&located->ultrawide_sites,world_stubs,
@@ -626,6 +650,12 @@ static int install_advanced_camera(int wanted, const DcpGameBuild *build, const 
         else if (!advanced_camera_pointer_install(image,image_size,entry,*pointer_site,pointer_stubs,pointer_stub_bytes))
             snprintf(pointer,sizeof(pointer),"pointer draw hook refused");
         else snprintf(pointer,sizeof(pointer),"pointer draw hook installed");
+        const uint32_t points=pointer_site ? pass_points_locate(image,image_size,*pointer_site) : 0;
+        const size_t pointer_bytes=advanced_camera_pointer_stub_bytes();
+        const int points_installed=points && pointer_stub_bytes>pointer_bytes &&
+                                   pass_points_install(image,image_size,entry,points,pointer_stubs+pointer_bytes,pointer_stub_bytes-pointer_bytes);
+        snprintf(pointer+strlen(pointer),sizeof(pointer)-strlen(pointer),", world indicators %s",
+                 points_installed ? "follow the view" : "keep the game's places");
     }
     dcpgpu_set_feature(DCP_GPU_FEATURE_ADVANCED_CAMERA,installed);
     printf("DCP: Advanced Camera %s (%s): %s%s%s%s%s; camera mode %s, camera zoom %s%s\n",installed ? "available" : "unavailable",
@@ -783,6 +813,7 @@ static void install_custom_appearance(const char *image_dir, const char *app0, c
     }
     if (online && dcp_remote_appearance_start(runtime_file_overlay_replace)) {
         appearance_hooks_set_online(dcp_remote_appearance_of,dcp_remote_appearance_serial,appearance_local_seen);
+        appearance_hooks_set_remote_holds(dcp_remote_appearance_holds());
         appearance_session_enable(dcp_remote_appearance_set,dcp_remote_appearance_clear);
         printf("Appearance runtime: other players' looks enabled for Online Play\n");
     }
@@ -824,11 +855,6 @@ static const char *command_line(int argc, char **argv) {
         used+=(size_t)snprintf(line+used,sizeof(line)-used,"%s%s",i ? " " : "",argv[i]);
     return line;
 #endif
-}
-static uint32_t highlight_look(int slot, uint64_t record, int klass, int color, int owner) {
-    if (owner==1) return dcp_remote_appearance_of(slot,klass,color) ? CHARACTER_HIGHLIGHT_REMOTE_CUSTOM : CHARACTER_HIGHLIGHT_NATIVE_LOOK;
-    const AppearanceInstance *instance=appearance_instance_of_record(record,klass,color);
-    return instance && instance->entry[0] ? character_highlight_custom_key(instance->entry) : CHARACTER_HIGHLIGHT_NATIVE_LOOK;
 }
 #ifdef _WIN32
 #define LAUNCHER_RENDERER_NAMES "auto|software|direct3d11"
@@ -1025,7 +1051,10 @@ int main(int argc, char **argv) {
     comms_session_register();
     const int discord_presence=!check_imports && !cpu_only && !headless && discord_presence_start(settings_file,app0);
     render_resolution=&dcp_resolutions[dcp_render_resolution(settings_file,paths.image_dir)];
-    aspect_ratio=&dcp_aspect_ratios[dcp_aspect_ratio(settings_file,paths.image_dir)];
+    int display_width=0,display_height=0;
+    if (!check_imports && !cpu_only && !headless && dcp_aspect_ratio_is_auto(settings_file,paths.image_dir))
+        dcp_display_size(settings_file,&display_width,&display_height);
+    aspect_ratio=&dcp_aspect_ratios[dcp_aspect_ratio_for(settings_file,paths.image_dir,display_width,display_height)];
     render_target=dcp_render_target(render_resolution,aspect_ratio);
     const int true_ultrawide_requested=dcp_true_ultrawide(settings_file);
     saved_camera_mode=dcp_camera_mode(settings_file);
@@ -1048,7 +1077,7 @@ int main(int argc, char **argv) {
     {
         char atlas_table[4200];
         snprintf(atlas_table,sizeof(atlas_table),"%s/atlas-signatures.txt",paths.image_dir);
-        character_highlight_set_look_resolver(highlight_look);
+        character_highlight_set_look_resolver(dcp_highlight_look);
         if (character_highlight_load_table(atlas_table)<=0 && known_build && !check_imports) {
             char error[256];
             if (dcp_build_atlas_signatures(app0,paths.image_dir,error,sizeof(error))) character_highlight_load_table(atlas_table);
@@ -1064,7 +1093,9 @@ int main(int argc, char **argv) {
 #endif
     runtime_cheats_set_use_sink(cheat_used);
     runtime_cheats_set_benefit_sink(cheat_benefit);
+    runtime_integrity_recover();
     runtime_savedata_set_campaign_written(runtime_integrity_campaign_written);
+    runtime_set_exit_step(combat_statistics_service_exit);
     runtime_online_set_integrity_source(combat_statistics_party_integrity, runtime_online_active());
     runtime_cheats_start(dcp_saved_cheats(settings_file), dcp_saved_experience_multiplier(settings_file),
                          dcp_saved_movement_speed(settings_file), dcp_saved_damage_taken(settings_file),
@@ -1192,12 +1223,14 @@ int main(int argc, char **argv) {
                                       comms_stub_area + character_override_stub_area;
     const size_t combat_stub_area = known_build ? combat_hook_stub_bytes() : 0;
     const size_t camera_pointer_stub_offset = combat_stub_offset + combat_stub_area;
-    const size_t camera_pointer_stub_area = advanced_camera_wanted ? advanced_camera_pointer_stub_bytes() : 0;
+    const size_t camera_pointer_stub_area = advanced_camera_wanted ? advanced_camera_pointer_stub_bytes() + pass_points_stub_bytes() : 0;
     const size_t ai_cooking_stub_offset = camera_pointer_stub_offset + camera_pointer_stub_area;
     const size_t ai_cooking_stub_area = known_build ? ai_cooking_stub_bytes(build_key) : 0;
     const size_t party_pass_guard_stub_offset = ai_cooking_stub_offset + ai_cooking_stub_area;
     const size_t party_pass_guard_stub_area = known_build && runtime_online_active() ? party_pass_guard_stub_bytes() : 0;
-    const size_t hook_bytes = round_page(party_pass_guard_stub_offset + party_pass_guard_stub_area);
+    const size_t cooking_timer_stub_offset = party_pass_guard_stub_offset + party_pass_guard_stub_area;
+    const size_t cooking_timer_stub_area = known_build ? cooking_timer_stub_bytes(build_key) : 0;
+    const size_t hook_bytes = round_page(cooking_timer_stub_offset + cooking_timer_stub_area);
     const size_t ultrawide_bytes = ultrawide_wanted ? page_size : 0;
     /* the hook stubs and the widened extents follow the image, within a jump and a rip displacement of it */
     image = allocate(round_page(size) + hook_bytes + ultrawide_bytes);
@@ -1302,6 +1335,8 @@ int main(int argc, char **argv) {
     char camera_pointer_failure[192]="";
     AiCookSites ai_cooking_sites;
     const char *ai_cooking_failure="not a supported build";
+    CookingTimerSite cooking_timer_site;
+    const char *cooking_timer_failure="not a supported build";
     {
         DcpExecRange ranges[64];
         size_t range_count=0;
@@ -1325,6 +1360,7 @@ int main(int argc, char **argv) {
         dungeon_objects_set_image(image,size);
 #endif
         if (known_build) ai_cooking_failure=ai_cooking_locate(image,size,build_key,&ai_cooking_sites);
+        if (known_build) cooking_timer_failure=cooking_timer_locate(image,size,build_key,&cooking_timer_site);
     }
     if (check_imports) {
         /* Lists every import the game would stop at, without running it (needs the GPU
@@ -1343,6 +1379,13 @@ int main(int argc, char **argv) {
         printf("Imports: %" PRIu64 " missing\n",missing);
         runtime_log_flush();
         _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
+    }
+    int true_aspect_wanted=dcp_true_aspect_ratio(settings_file) && dcp_true_aspect_applies(aspect_ratio);
+    if (true_aspect_wanted && !true_aspect_possible(known_build ? &game_build : NULL,&located,size,entry)) {
+        printf("DCP: True Aspect Ratio not available for this game build, 16:9 used instead of %s\n",aspect_ratio->name);
+        true_aspect_wanted=0;
+        aspect_ratio=&dcp_aspect_ratios[0];
+        render_target=dcp_render_target(render_resolution,aspect_ratio);
     }
     if (render_resolution!=&dcp_resolutions[0] || aspect_ratio!=&dcp_aspect_ratios[0]) {
         char error[320];
@@ -1498,12 +1541,13 @@ int main(int argc, char **argv) {
     const int ultrawide_effective=install_true_ultrawide(true_ultrawide_requested,known_build ? &game_build : NULL,&located,size,entry,
                            ultrawide_bytes ? round_page(size)+hook_bytes : 0,
                            image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes);
+    const int true_aspect_effective=install_true_aspect(true_aspect_wanted,known_build ? &game_build : NULL,&located,size,entry,
+                           image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes);
     install_advanced_camera(advanced_camera_wanted,known_build ? &game_build : NULL,&located,size,entry,
                             image+round_page(size)+cheat_stub_bytes+save_stub_bytes+voice_stub_bytes+system_type_stub_bytes,
                             camera_pointer_located ? &camera_pointer_site : NULL,camera_pointer_failure,
                             image+round_page(size)+camera_pointer_stub_offset,camera_pointer_stub_area,gpu_enabled);
     ai_cooking_set_enabled(dcp_ai_companion_cooking(settings_file));
-    ai_cooking_set_assist_observer(cheat_used);
     dcpgpu_set_feature(DCP_GPU_FEATURE_AI_COMPANION_COOKING,
                        ai_cooking_stub_area && ai_cooking_install(image,size,entry,build_key,
 #if defined(__ANDROID__)
@@ -1515,6 +1559,14 @@ int main(int argc, char **argv) {
 #endif
                                                                   ai_cooking_failure ? NULL : &ai_cooking_sites,ai_cooking_failure,
                                                                   image+round_page(size)+ai_cooking_stub_offset,ai_cooking_stub_area));
+    cooking_timer_set_enabled(dcp_stop_cooking_timer(settings_file));
+    cooking_assist_wire(cheat_used, runtime_cheat_used_party);
+    dcpgpu_set_feature(DCP_GPU_FEATURE_STOP_COOKING_TIMER,
+                       cooking_timer_stub_area && cooking_timer_install(image,size,entry,build_key,online_play,ai_cooking_available(),
+                                                                        cooking_timer_failure ? NULL : &cooking_timer_site,
+                                                                        cooking_timer_failure,
+                                                                        image+round_page(size)+cooking_timer_stub_offset,
+                                                                        cooking_timer_stub_area));
     if (app0) install_text_translation(settings_file,paths.image_dir,app0,image,size,entry,image+round_page(size)+message_stub_offset,
                                        default_message_stub_bytes());
     if (app0) install_custom_appearance(paths.image_dir,app0,user_dir ? user_dir : "user",runtime_online_active(),image,size,entry,
@@ -1535,7 +1587,7 @@ int main(int argc, char **argv) {
     const DcpRunSettings run_settings={known_build ? game_build.label : NULL,runtime_online_play_enabled(),
                                        render_target.width,render_target.height,render_resolution->key,aspect_ratio->name,
                                        ultrawide_effective,skip_applied,skip_intro_applied,japanese_menu_buttons && menu_buttons_applied,gallery_unlock_applied,
-                                       endgame_applied};
+                                       endgame_applied,true_aspect_effective};
     dcp_startup_phase("patches installed");
     dcp_log_settings_summary(settings_file,paths.image_dir,app0,&run_settings);
 #ifdef _WIN32
