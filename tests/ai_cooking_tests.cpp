@@ -3894,6 +3894,33 @@ void PlayerReturningIngredientTest() {
     }
 }
 
+// The eaten record: found through the game's getter, read for the save's user, never written.
+void EatenRecordTest() {
+    std::vector<uint8_t> image(0x4000), save(0x20eb18), play(0x40);
+    const uint8_t getter[] = {0x0f, 0xb6, 0x87, 0x15, 0xeb, 0x20, 0x00, 0x48, 0x8d, 0x0d, 0xf2, 0x1e, 0, 0, 0x48, 0x8b, 0x04, 0xc1, 0xc3};
+    const uint8_t record[] = {0xbe, 1, 0, 0, 0, 0x44, 0x89, 0xe1, 0x41, 0x0f, 0xb6, 0xc7, 0xd3, 0xe6, 0x09, 0x74, 0x82, 0x04, 0xeb, 0x1a,
+                              0x41, 0x0f, 0xb6, 0xc7, 0xbf, 1, 0, 0, 0, 0x44, 0x89, 0xe1, 0x0f, 0xb6, 0x74, 0x02, 0x27, 0xd3, 0xe7, 0x09,
+                              0xf7, 0x40, 0x88, 0x7c, 0x02, 0x27};
+    std::memcpy(&image[0x100], getter, sizeof(getter));
+    CHECK(ai_cooking_find_play_data(image.data(), image.size()) == 0); // the record's code is missing
+    std::memcpy(&image[0x400], record, sizeof(record));
+    CHECK(ai_cooking_find_play_data(image.data(), image.size()) == 0x2000);
+    uint64_t game[0x1e]{}, table[256]{}, eaten[2]{};
+    const auto at = [](const void* p) { return uint64_t(uintptr_t(p)); };
+    CHECK(!ai_cooking_read_eaten(at(table), at(game), eaten)); // no save yet
+    game[0xe8 / 8] = at(save.data());
+    save[0x20eb15] = 3;
+    CHECK(!ai_cooking_read_eaten(at(table), at(game), eaten)); // not a save
+    std::memcpy(&save[4], "DCSD", 4);
+    CHECK(!ai_cooking_read_eaten(at(table), at(game), eaten)); // no play data for the user
+    table[3] = at(play.data());
+    play[4] = 0x80, play[8 + 1] = 0x40, play[0x27] = 0x01, play[0x28] = 0x80;
+    const auto before = play;
+    CHECK(ai_cooking_read_eaten(at(table), at(game), eaten));
+    CHECK(eaten[0] == (1ull << 7 | 1ull << 32) && eaten[1] == (1ull << 14 | 1ull << 39) && play == before);
+    CHECK(!ai_cooking_read_eaten(0, at(game), eaten));
+}
+
 void PlayerDeliveryTest() {
     SetFoodTable();
     for (bool redirect : {false, true}) {
@@ -4116,6 +4143,7 @@ int main(int argc, char** argv) {
     PlayerBatchTest();
     NativeStationLatchTest();
     PlayerRollingQueueTest();
+    EatenRecordTest();
     PlayerReturningIngredientTest();
     PlayerWrongPickupRecoveryTest();
     PlayerHeldHoverFaultTest();

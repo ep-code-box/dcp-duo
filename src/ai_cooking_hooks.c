@@ -238,6 +238,43 @@ uint64_t ai_cooking_find_food_table(const uint8_t *image, uint64_t size) {
 
 /* 0x56f5e0 as ai_cooking_locate found it, before any patch: a hook installed there later changes its first bytes. */
 static const uint8_t *located_transform;
+static uint64_t located_play_data;
+
+/* The play data getter (0x81220 in CUSA10209 1.00) and the eaten-dish record it is used by (0x71d42..0x71d84): after the
+ * last bite the game sets bit (food record) of +4/+0x27 for the frying pan or +8/+0x28 for the cooking pot, and unlocks
+ * trophy 2 once all 40 + 40 are set. */
+static const short kPlayDataGetter[] = {0x0f, 0xb6, 0x87, 0x15, 0xeb, 0x20, 0x00, 0x48, 0x8d, 0x0d, ANY,
+                                        ANY,  ANY,  ANY,  0x48, 0x8b, 0x04, 0xc1, 0xc3};
+static const short kEatenRecord[] = {0xbe, 0x01, 0x00, 0x00, 0x00, 0x44, 0x89, 0xe1, 0x41, 0x0f, 0xb6, 0xc7, 0xd3, 0xe6, 0x09,
+                                     0x74, 0x82, 0x04, 0xeb, 0x1a, 0x41, 0x0f, 0xb6, 0xc7, 0xbf, 0x01, 0x00, 0x00, 0x00, 0x44,
+                                     0x89, 0xe1, 0x0f, 0xb6, 0x74, 0x02, 0x27, 0xd3, 0xe7, 0x09, 0xf7, 0x40, 0x88, 0x7c, 0x02,
+                                     0x27};
+
+uint64_t ai_cooking_find_play_data(const uint8_t *image, uint64_t size) {
+    uint64_t at = 0, record = 0;
+    if (!image || count_window(image, size, kPlayDataGetter, sizeof(kPlayDataGetter) / sizeof(*kPlayDataGetter), &at) != 1 ||
+        count_window(image, size, kEatenRecord, sizeof(kEatenRecord) / sizeof(*kEatenRecord), &record) != 1) return 0;
+    int32_t rel;
+    memcpy(&rel, image + at + 10, sizeof(rel));
+    const int64_t table = (int64_t)at + 14 + rel;
+    return table > 0 && (uint64_t)table + 8 * 256 <= size ? (uint64_t)table : 0;
+}
+
+int ai_cooking_read_eaten(uint64_t play_data_table, uint64_t game, uint64_t eaten[2]) {
+    uint64_t save, data;
+    uint32_t low[2];
+    if (!play_data_table || !game) return 0;
+    memcpy(&save, (const void *)(uintptr_t)(game + 0xe8), sizeof(save));
+    if (!save || memcmp((const void *)(uintptr_t)(save + 4), "DCSD", 4)) return 0;
+    const uint8_t user = *(const uint8_t *)(uintptr_t)(save + 0x20eb15);
+    memcpy(&data, (const void *)(uintptr_t)(play_data_table + 8u * user), sizeof(data));
+    if (!data) return 0;
+    const uint8_t *play = (const uint8_t *)(uintptr_t)data;
+    memcpy(low, play + 4, sizeof(low));
+    for (int k = 0; k < 2; ++k) eaten[k] = low[k] | (uint64_t)play[0x27 + k] << 32;
+    return 1;
+}
+
 enum { POINT_TRANSFORM = 0x56f5e0 };
 
 const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *game, AiCookSites *out) {
@@ -245,6 +282,7 @@ const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *g
     const KnownBuild *known = find_build(game);
     memset(out, 0, sizeof(*out));
     located_transform = NULL;
+    located_play_data = 0;
     if (!known) return "not a supported build";
     if (!image) return "no game image";
     static const uint8_t transform_entry[] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x50,0xc5,0xfa,0x10,0x01};
@@ -299,6 +337,8 @@ const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *g
     const uint64_t table = ai_cooking_find_food_table(image, size);
     if (!table || (known->food_table && table != known->food_table)) return "the food table was not found exactly once";
     out->food_table = (uint32_t)table;
+    located_play_data = ai_cooking_find_play_data(image, size);
+    if (located_play_data) located_play_data += (uint64_t)(uintptr_t)image;
     return NULL;
 }
 
@@ -809,6 +849,7 @@ static int read_world(uint64_t manager, AiCookWorld *w, uint64_t *game_out, uint
     w->camp = camp >= 0 && camp < 3 ? camp : -1;
     w->gate = camp_gate(manager, ui, timer, w->frames_left);
     w->playing = w->gate == NULL;
+    w->eaten_known = ai_cooking_read_eaten(located_play_data, game, w->eaten);
     *game_out = game;
     return 1;
 }

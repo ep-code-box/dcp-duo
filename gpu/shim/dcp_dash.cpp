@@ -335,6 +335,11 @@ bool DishCell(int item, int variant, unsigned* tex, ImVec2* uv0, ImVec2* uv1) {
     return true;
 }
 
+// Whether the save has this dish as eaten (the record the game's own trophy reads).
+bool DishEaten(int item, int variant) {
+    return world.eaten[variant] >> (item - AI_COOK_FIRST_SEASONING) & 1;
+}
+
 // The plated dish as the camp scene draws it (dash_cache/ui/5_dishes.png: 10 x 7 cells of 192 x 160, ingredient
 // order, frying pan then cooking pot; cut from the camp sprite banks on the Mac, never shipped in the repository).
 // Returns true when the picture was tapped (a tap, not the end of a scrolling drag).
@@ -357,6 +362,14 @@ bool DishPicture(int item, int variant, bool selected, bool dim) {
     if (selected) {
         dl->AddRect(pos, end, kGold, 8.0f, 0, 3.0f);
     }
+    if (world.eaten_known && !DishEaten(item, variant)) {
+        ImGui::PushFont(nullptr, 24);
+        const ImVec2 text = ImGui::CalcTextSize("안 먹어 봄");
+        const ImVec2 tag(end.x + 8, pos.y + 4);
+        dl->AddRectFilled(tag, ImVec2(tag.x + text.x + 16, tag.y + text.y + 8), IM_COL32(150, 44, 30, 255), 6.0f);
+        dl->AddText(ImVec2(tag.x + 8, tag.y + 4), kParchment, "안 먹어 봄");
+        ImGui::PopFont();
+    }
     const ImVec2 drag = ImGui::GetMouseDragDelta(0, 0.0f);
     return pressed && std::fabs(drag.x) + std::fabs(drag.y) < 12.0f;
 }
@@ -365,7 +378,7 @@ bool DishPicture(int item, int variant, bool selected, bool dim) {
 // served dish leaves and the others move up.
 void OrderQueue(const AiCookOrderEntry* queue, int count) {
     constexpr int places = AI_COOK_ORDER_MAX;
-    constexpr float gap = 10, height = 112, picture_w = 96, picture_h = 80;
+    constexpr float gap = 10, height = 92, picture_w = 84, picture_h = 70;
     const float width = (ImGui::GetContentRegionAvail().x - (places - 1) * gap) / places;
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -398,13 +411,13 @@ void OrderQueue(const AiCookOrderEntry* queue, int count) {
         const char* name = Name(e.item + (e.variant ? kPotDishOffset : kPanDishOffset));
         dl->PushClipRect(pos, end, true);
         const float name_h = std::fmin(ImGui::CalcTextSize(name, nullptr, false, wrap).y, 2 * line);
-        dl->AddText(nullptr, 0, ImVec2(x, pos.y + 8 + (2 * line - name_h) / 2), kParchment, name, nullptr, wrap);
-        dl->AddText(ImVec2(x, pos.y + 12 + 2 * line), active ? kGold : kGoldDim, state);
+        dl->AddText(nullptr, 0, ImVec2(x, pos.y + 2 + (2 * line - name_h) / 2), kParchment, name, nullptr, wrap);
+        dl->AddText(ImVec2(x, pos.y + 3 + 2 * line), active ? kGold : kGoldDim, state);
         // Three marks for the cooking levels: the dish is lifted at the third.
         if (e.stage == AI_COOK_STAGE_COOKING || e.stage == AI_COOK_STAGE_SERVING) {
             const int level = e.stage == AI_COOK_STAGE_SERVING ? 3 : e.level;
             for (int k = 0; k < 3; ++k) {
-                const ImVec2 a(x + k * (wrap / 3), end.y - 13), b(a.x + wrap / 3 - 4, end.y - 7);
+                const ImVec2 a(x + k * (wrap / 3), end.y - 8), b(a.x + wrap / 3 - 4, end.y - 4);
                 dl->AddRectFilled(a, b, k < level ? kGold : IM_COL32(30, 22, 14, 255), 2.0f);
             }
         }
@@ -414,19 +427,18 @@ void OrderQueue(const AiCookOrderEntry* queue, int count) {
     ImGui::Dummy(ImVec2(0, height));
 }
 
-// The line over the queue: how to use it, the cancel button while it runs, or how the last order ended.
+// The rest of the line over the queue: how to use it, the cancel button while it runs, or how the last order ended.
 void OrderStatus(int queued) {
     int item = -1, variant = 0;
     const char* reason = nullptr;
     const int state = ai_cooking_order_status(&item, &variant, &reason);
-    ImGui::AlignTextToFramePadding();
     if (state == AI_COOK_ORDER_NONE) {
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGoldDim), "요리를 누르면 아래 칸에 차례로 들어갑니다.");
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGoldDim), "요리를 누르면 차례로 조리합니다");
         return;
     }
     if (state == AI_COOK_ORDER_RUNNING) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "%s",
-                           queued < AI_COOK_ORDER_MAX ? "더 넣을 수 있습니다" : "칸이 찼습니다. 하나 끝나면 더 넣을 수 있습니다");
+                           queued < AI_COOK_ORDER_MAX ? "더 넣을 수 있습니다" : "칸이 찼습니다");
         ImGui::SameLine(ImGui::GetContentRegionMax().x - 190);
         if (GameButton("전체 취소", ImVec2(190, ImGui::GetFrameHeight()))) ai_cooking_order(-1, 0);
         return;
@@ -447,7 +459,7 @@ void OrderStatus(int queued) {
             if (!std::strcmp(r[0], reason)) why = r[1];
         }
     }
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(state == AI_COOK_ORDER_DONE ? kGold : kGoldDim), "마지막 요리 %s: %s",
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(state == AI_COOK_ORDER_DONE ? kGold : kGoldDim), "%s: %s",
                        dish.c_str(), why);
 }
 
@@ -462,7 +474,6 @@ void RecordingToggle() {
 }
 
 void CookingTab() {
-    SectionTitle("야영 요리", "요리를 고르면 조리한 뒤 1P 접시에 담습니다");
     const bool live = have_world && !stale_world;
     int items[64]; // AI_COOK_MAX_OBJECTS (64) >= AI_COOK_INGREDIENT_COUNT (35)
     static_assert(int(AI_COOK_MAX_OBJECTS) <= 64 && int(AI_COOK_INGREDIENT_COUNT) <= 64, "items");
@@ -471,19 +482,17 @@ void CookingTab() {
     AiCookOrderEntry queue[AI_COOK_ORDER_MAX];
     const int queued = ai_cooking_order_queue(queue);
     if (!live) {
+        SectionTitle("야영 요리", "요리를 고르면 조리한 뒤 1P 접시에 담습니다");
         ImGui::TextWrapped("캠프 요리 시간을 기다리는 중입니다. 현재 재료를 확인하면 만들 수 있는 요리만 표시합니다.");
         ImGui::Dummy(ImVec2(0, 0)); // the toggle goes on its own line, not past the wrapped text
         RecordingToggle();
         return;
     } else {
-    ImGui::Text("캠프 %c  %s  남은 시간 %d초", world.camp >= 0 ? 'A' + world.camp : '?', live ? "진행 중" : "(멈춤)",
-                world.frames_left / 60);
-    const char* kinds[] = {"비어 있음", "사람", "AI", "온라인"};
-    for (int s = 0; s < AI_COOK_SEATS; ++s) {
-        if (s) ImGui::SameLine(0, 24);
-        ImGui::Text("%dP:%s", s + 1, kinds[world.seats[s].kind]);
-    }
+    // One line and the queue stay; everything below belongs to the recipe list, which is what gets dragged.
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("남은 시간 %d초", world.frames_left / 60);
     RecordingToggle();
+    ImGui::SameLine(0, 24);
     OrderStatus(queued);
     OrderQueue(queue, queued);
     ImGui::Separator();
@@ -494,13 +503,22 @@ void CookingTab() {
         return;
     }
     }
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(12, 4));
+    ImGui::BeginChild("recipes");
+    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+        ImGui::IsMouseDragging(0, 4)) {
+        ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseDelta.y);
+    }
     ImGui::PushFont(nullptr, 24);
     ImGui::TextDisabled("요리 효과: 체력 / 공격 / 방어 / 점수");
+    if (world.eaten_known) {
+        int eaten = 0;
+        for (int k = 0; k < AI_COOK_INGREDIENT_COUNT * 2; ++k) eaten += DishEaten(AI_COOK_FIRST_INGREDIENT + k / 2, k % 2);
+        ImGui::SameLine(0, 40);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "먹어 본 요리 %d / %d", eaten, AI_COOK_INGREDIENT_COUNT * 2);
+    }
     ImGui::PopFont();
-    if (ImGui::BeginTable("recipe_book", 2, ImGuiTableFlags_ScrollY)) {
-        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::IsMouseDragging(0, 4)) {
-            ImGui::SetScrollY(ImGui::GetScrollY() - ImGui::GetIO().MouseDelta.y);
-        }
+    if (ImGui::BeginTable("recipe_book", 2)) {
         for (int k = 0; k < count; ++k) {
             ImGui::TableNextColumn();
             const int item = items[k];
@@ -536,11 +554,12 @@ void CookingTab() {
                 }
                 ImGui::EndTable();
             }
-            ImGui::Dummy(ImVec2(0, 16));
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
 }
 
 // Original rune glyphs (Interface/RUNE_ALPHABET), plus names/effects from the town research record.

@@ -104,6 +104,10 @@ typedef struct {
     const char *gate; /* why `playing` is 0; NULL while it is 1 */
     int tutorial_step, tutorial_active;
     int score_total;
+    /* Dishes the save has recorded as eaten, frying pan then cooking pot: bit = ingredient item - 113. The game's trophy for
+     * eating everything reads the same record. */
+    int eaten_known;
+    uint64_t eaten[2];
 } AiCookWorld;
 
 typedef struct {
@@ -294,6 +298,9 @@ unsigned ai_cooking_snapshot(AiCookWorld *out);
 /* Unique ingredients of the camp table in item order. returning (may be NULL) is set for one that is used up for now and
  * coming back; ingredients that are only in cookware or on plates are left out. */
 int ai_cooking_table_ingredients(const AiCookWorld *world, int *items, unsigned char *returning, int capacity);
+/* The image offset of the game's table of play data per user, 0 when this build's code differs; and the eaten record. */
+uint64_t ai_cooking_find_play_data(const uint8_t *image, uint64_t size);
+int ai_cooking_read_eaten(uint64_t play_data_table, uint64_t game, uint64_t eaten[2]);
 int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world);
 int ai_cooking_camp_time_frozen_for_tests(void);
 /* The raw button the virtual pad uses for the camp confirm, -1 before a pad was built. */
