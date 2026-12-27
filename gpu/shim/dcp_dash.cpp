@@ -324,21 +324,28 @@ void ManualTab() {
     }
 }
 
+// Atlas cell of a dish in 5_dishes.png; false when the picture is missing.
+bool DishCell(int item, int variant, unsigned* tex, ImVec2* uv0, ImVec2* uv1) {
+    int w = 0, h = 0;
+    *tex = dcp_dash_texture(kDishes, &w, &h);
+    const int cell = (item - AI_COOK_FIRST_INGREDIENT) * 2 + variant;
+    if (!*tex || w <= 0 || h <= 0 || cell < 0 || cell >= 70) return false;
+    *uv0 = ImVec2((cell % 10) * 192.0f / w, (cell / 10) * 160.0f / h);
+    *uv1 = ImVec2(uv0->x + 192.0f / w, uv0->y + 160.0f / h);
+    return true;
+}
+
 // The plated dish as the camp scene draws it (dash_cache/ui/5_dishes.png: 10 x 7 cells of 192 x 160, ingredient
 // order, frying pan then cooking pot; cut from the camp sprite banks on the Mac, never shipped in the repository).
 // Returns true when the picture was tapped (a tap, not the end of a scrolling drag).
-bool DishPicture(int item, int variant, bool selected) {
-    int w = 0, h = 0;
-    const unsigned tex = dcp_dash_texture(kDishes, &w, &h);
-    const int cell = (item - AI_COOK_FIRST_INGREDIENT) * 2 + variant;
-    if (!tex || w <= 0 || h <= 0 || cell < 0 || cell >= 70) {
-        return false;
-    }
-    const float u = (cell % 10) * 192.0f / w, v = (cell / 10) * 160.0f / h;
+bool DishPicture(int item, int variant, bool selected, bool dim) {
+    unsigned tex = 0;
+    ImVec2 uv0, uv1;
+    if (!DishCell(item, variant, &tex, &uv0, &uv1)) return false;
     const float height = 128.0f;
     const ImVec2 size(height * 192.0f / 160.0f, height);
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    ImGui::PushID(cell);
+    ImGui::PushID(item * 2 + variant);
     const bool pressed = ImGui::InvisibleButton("dish", size);
     ImGui::PopID();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -346,7 +353,7 @@ bool DishPicture(int item, int variant, bool selected) {
     if (selected) {
         dl->AddRectFilled(pos, end, IM_COL32(96, 70, 30, 255), 8.0f);
     }
-    dl->AddImage(static_cast<ImTextureID>(tex), pos, end, ImVec2(u, v), ImVec2(u + 192.0f / w, v + 160.0f / h));
+    dl->AddImage(static_cast<ImTextureID>(tex), pos, end, uv0, uv1, dim ? IM_COL32(255, 255, 255, 130) : IM_COL32_WHITE);
     if (selected) {
         dl->AddRect(pos, end, kGold, 8.0f, 0, 3.0f);
     }
@@ -354,33 +361,77 @@ bool DishPicture(int item, int variant, bool selected) {
     return pressed && std::fabs(drag.x) + std::fabs(drag.y) < 12.0f;
 }
 
-// The player's order: what it is doing, and the cancel button while it runs.
-void OrderStatus() {
+// The queue: four places filled from the left in the order asked, each with its picture and what is happening to it. A
+// served dish leaves and the others move up.
+void OrderQueue(const AiCookOrderEntry* queue, int count) {
+    constexpr int places = AI_COOK_ORDER_MAX;
+    constexpr float gap = 10, height = 112, picture_w = 96, picture_h = 80;
+    const float width = (ImGui::GetContentRegionAvail().x - (places - 1) * gap) / places;
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGui::PushFont(nullptr, 24);
+    const float line = ImGui::GetTextLineHeight();
+    for (int i = 0; i < AI_COOK_ORDER_MAX; ++i) {
+        const ImVec2 pos(origin.x + i * (width + gap), origin.y), end(pos.x + width, pos.y + height);
+        if (i >= count) {
+            dl->AddRect(pos, end, kGoldDim, 8.0f);
+            const ImVec2 text = ImGui::CalcTextSize("빈 자리");
+            dl->AddText(ImVec2(pos.x + (width - text.x) / 2, pos.y + (height - text.y) / 2), kGoldDim, "빈 자리");
+            continue;
+        }
+        const AiCookOrderEntry& e = queue[i];
+        const bool active = e.stage != AI_COOK_STAGE_WAITING && e.stage != AI_COOK_STAGE_RETURNING;
+        dl->AddRectFilled(pos, end, active ? IM_COL32(96, 70, 30, 255) : IM_COL32(40, 30, 20, 255), 8.0f);
+        dl->AddRect(pos, end, active ? kGold : kGoldDim, 8.0f, 0, active ? 3.0f : 1.0f);
+        unsigned tex = 0;
+        ImVec2 uv0, uv1;
+        const float top = pos.y + (height - picture_h) / 2;
+        if (DishCell(e.item, e.variant, &tex, &uv0, &uv1))
+            dl->AddImage(static_cast<ImTextureID>(tex), ImVec2(pos.x + 6, top), ImVec2(pos.x + 6 + picture_w, top + picture_h),
+                         uv0, uv1, active ? IM_COL32_WHITE : IM_COL32(255, 255, 255, 150));
+        const char* state = e.stage == AI_COOK_STAGE_COOKING      ? "익히는 중"
+                            : e.stage == AI_COOK_STAGE_INGREDIENT ? "재료 넣는 중"
+                            : e.stage == AI_COOK_STAGE_SERVING    ? "접시로"
+                            : e.stage == AI_COOK_STAGE_RETURNING  ? "재료 기다림"
+                                                                  : "대기";
+        const float x = pos.x + 6 + picture_w + 8, wrap = end.x - 6 - x;
+        const char* name = Name(e.item + (e.variant ? kPotDishOffset : kPanDishOffset));
+        dl->PushClipRect(pos, end, true);
+        const float name_h = std::fmin(ImGui::CalcTextSize(name, nullptr, false, wrap).y, 2 * line);
+        dl->AddText(nullptr, 0, ImVec2(x, pos.y + 8 + (2 * line - name_h) / 2), kParchment, name, nullptr, wrap);
+        dl->AddText(ImVec2(x, pos.y + 12 + 2 * line), active ? kGold : kGoldDim, state);
+        // Three marks for the cooking levels: the dish is lifted at the third.
+        if (e.stage == AI_COOK_STAGE_COOKING || e.stage == AI_COOK_STAGE_SERVING) {
+            const int level = e.stage == AI_COOK_STAGE_SERVING ? 3 : e.level;
+            for (int k = 0; k < 3; ++k) {
+                const ImVec2 a(x + k * (wrap / 3), end.y - 13), b(a.x + wrap / 3 - 4, end.y - 7);
+                dl->AddRectFilled(a, b, k < level ? kGold : IM_COL32(30, 22, 14, 255), 2.0f);
+            }
+        }
+        dl->PopClipRect();
+    }
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(0, height));
+}
+
+// The line over the queue: how to use it, the cancel button while it runs, or how the last order ended.
+void OrderStatus(int queued) {
     int item = -1, variant = 0;
     const char* reason = nullptr;
     const int state = ai_cooking_order_status(&item, &variant, &reason);
+    ImGui::AlignTextToFramePadding();
     if (state == AI_COOK_ORDER_NONE) {
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGoldDim), "최대 4개까지 선택하세요. 연속 주문은 마지막 요리만 접시에 남깁니다.");
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGoldDim), "요리를 누르면 아래 칸에 차례로 들어갑니다.");
+        return;
+    }
+    if (state == AI_COOK_ORDER_RUNNING) {
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "%s",
+                           queued < AI_COOK_ORDER_MAX ? "더 넣을 수 있습니다" : "칸이 찼습니다. 하나 끝나면 더 넣을 수 있습니다");
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - 190);
+        if (GameButton("전체 취소", ImVec2(190, ImGui::GetFrameHeight()))) ai_cooking_order(-1, 0);
         return;
     }
     const std::string dish = Name(item + (variant ? kPotDishOffset : kPanDishOffset));
-    if (state == AI_COOK_ORDER_RUNNING) {
-        int level = 0;
-        const int phase = ai_cooking_order_phase(&level);
-        if (phase == 1) {
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "1P 자동 조리: %s · 익히는 중 %d/3", dish.c_str(), level);
-        } else {
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(kGold), "1P 자동 조리: %s · %s", dish.c_str(),
-                               phase == 2 ? "접시로 옮기는 중" : "재료 넣는 중");
-        }
-        ImGui::SameLine(0, 20);
-        ImGui::TextDisabled("%d/4", ai_cooking_order_count());
-        ImGui::SameLine();
-        if (GameButton("전체 취소", ImVec2(150, 0))) {
-            ai_cooking_order(-1, 0);
-        }
-        return;
-    }
     const char* why = "";
     if (reason) {
         static const char* const kReasons[][2] = {
@@ -396,7 +447,7 @@ void OrderStatus() {
             if (!std::strcmp(r[0], reason)) why = r[1];
         }
     }
-    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(state == AI_COOK_ORDER_DONE ? kGold : kGoldDim), "%s: %s",
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(state == AI_COOK_ORDER_DONE ? kGold : kGoldDim), "마지막 요리 %s: %s",
                        dish.c_str(), why);
 }
 
@@ -415,9 +466,13 @@ void CookingTab() {
     const bool live = have_world && !stale_world;
     int items[64]; // AI_COOK_MAX_OBJECTS (64) >= AI_COOK_INGREDIENT_COUNT (35)
     static_assert(int(AI_COOK_MAX_OBJECTS) <= 64 && int(AI_COOK_INGREDIENT_COUNT) <= 64, "items");
+    unsigned char returning[64] = {};
     int count = 0;
+    AiCookOrderEntry queue[AI_COOK_ORDER_MAX];
+    const int queued = ai_cooking_order_queue(queue);
     if (!live) {
         ImGui::TextWrapped("캠프 요리 시간을 기다리는 중입니다. 현재 재료를 확인하면 만들 수 있는 요리만 표시합니다.");
+        ImGui::Dummy(ImVec2(0, 0)); // the toggle goes on its own line, not past the wrapped text
         RecordingToggle();
         return;
     } else {
@@ -429,10 +484,11 @@ void CookingTab() {
         ImGui::Text("%dP:%s", s + 1, kinds[world.seats[s].kind]);
     }
     RecordingToggle();
-    OrderStatus();
+    OrderStatus(queued);
+    OrderQueue(queue, queued);
     ImGui::Separator();
 
-    count = ai_cooking_available_ingredients(&world, items, 64);
+    count = ai_cooking_table_ingredients(&world, items, returning, 64);
     if (count == 0) {
         ImGui::TextWrapped("지금 캠프에 놓인 재료가 없습니다.");
         return;
@@ -454,7 +510,7 @@ void CookingTab() {
             if (food) {
                 ImGui::SameLine(0, 20);
                 ImGui::PushFont(nullptr, 24);
-                ImGui::TextDisabled("%d초", food->total_frames / 60);
+                ImGui::TextDisabled(returning[k] ? "%d초 · 다시 나오는 중" : "%d초", food->total_frames / 60);
                 ImGui::PopFont();
             }
             ImGui::Separator();
@@ -464,11 +520,9 @@ void CookingTab() {
                     ImGui::PushFont(nullptr, 24);
                     ImGui::TextDisabled("%s", variant ? "냄비" : "프라이팬");
                     ImGui::PopFont();
-                    int order_item = -1, order_variant = 0;
-                    const bool running = ai_cooking_order_status(&order_item, &order_variant, nullptr) == AI_COOK_ORDER_RUNNING;
-                    // While an order runs, a tap must not replace it: the dish already in the cookware would be left there.
-                    if (DishPicture(item, variant, running && order_item == item && order_variant == variant) && live &&
-                        ai_cooking_order_count() < 4) {
+                    bool ordered = false;
+                    for (int q = 0; q < queued; ++q) ordered |= queue[q].item == item && queue[q].variant == variant;
+                    if (DishPicture(item, variant, ordered, returning[k] != 0) && live && queued < AI_COOK_ORDER_MAX) {
                         ai_cooking_order(item, variant);
                     }
                     ImGui::PushFont(nullptr, 24);

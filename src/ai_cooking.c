@@ -353,10 +353,13 @@ static float human_last_x[AI_COOK_SEATS], human_last_y[AI_COOK_SEATS];
 /* Four 7-bit requests fit in one atomic exchange, including taps between game frames. */
 static atomic_int order_request, order_public_count;
 static int order_slot, order_count, order_items[SLOTS], order_variants[SLOTS], order_retry[SLOTS];
+/* A served dish frees its slot for the next request; tickets keep the player's order across reused slots. */
+static int order_ticket[SLOTS], order_next_ticket, order_budget;
+static int order_held; /* game thread: accepted requests still waiting for a slot, packed like order_request */
+static atomic_int order_public_queue[SLOTS];
 static int order_last_plate, order_last_start;
 static unsigned order_done;
-static atomic_int order_public = AI_COOK_ORDER_NONE, order_public_item = -1, order_public_variant, order_public_phase,
-    order_public_level;
+static atomic_int order_public = AI_COOK_ORDER_NONE, order_public_item = -1, order_public_variant;
 static int order_seat = -1, order_item = -1, order_variant, order_blocked_frames, order_frames;
 static _Atomic(const char *) order_reason;
 static int order_delivered;
@@ -552,16 +555,28 @@ static int ingredient_free(const AiCookObject *o) {
            (!o->positioned || (fabsf(o->touch_x) <= CURSOR_MAX_X && fabsf(o->touch_y) <= CURSOR_MAX_Y));
 }
 
-int ai_cooking_available_ingredients(const AiCookWorld *world, int *items, int capacity) {
+int ai_cooking_table_ingredients(const AiCookWorld *world, int *items, unsigned char *returning, int capacity) {
     if (!world || !items || capacity <= 0) return 0;
     int count = 0;
     for (int i = 0; i < world->object_count && i < AI_COOK_MAX_OBJECTS; ++i) {
         const AiCookObject *o = &world->objects[i];
-        if (!ingredient_free(o) || o->item < AI_COOK_FIRST_INGREDIENT ||
+        const int free_now = ingredient_free(o);
+        if (o->group != AI_COOK_FOOD || o->item < AI_COOK_FIRST_INGREDIENT ||
             o->item >= AI_COOK_FIRST_INGREDIENT + AI_COOK_INGREDIENT_COUNT) continue;
-        int seen = 0;
-        for (int k = 0; k < count; ++k) seen |= items[k] == o->item;
-        if (!seen && count < capacity) items[count++] = o->item;
+        if (!free_now && o->state != AI_COOK_FOOD_HELD && o->state != AI_COOK_FOOD_SPAWNING && o->state != AI_COOK_FOOD_APPEARING) continue;
+        int at = 0;
+        while (at < count && items[at] < o->item) ++at;
+        if (at < count && items[at] == o->item) {
+            if (returning && free_now) returning[at] = 0;
+            continue;
+        }
+        if (count >= capacity) continue;
+        for (int k = count++; k > at; --k) {
+            items[k] = items[k - 1];
+            if (returning) returning[k] = returning[k - 1];
+        }
+        items[at] = o->item;
+        if (returning) returning[at] = !free_now;
     }
     return count;
 }
@@ -1130,6 +1145,8 @@ static int dish_deadline(const Dish *d) {
     if (d->level == AI_COOK_BEST_LEVEL) return level_frames(d->item, 2) - LEVEL3_SAFETY_FRAMES - ((int)cur->frame - d->level_frame);
     return dish_remaining_mode(d, EST_BEST) + level_frames(d->item, 2) - LEVEL3_SAFETY_FRAMES;
 }
+
+static void publish_queue(const AiCookWorld *w);
 
 static const AiCookObject *nearest_seasoning(const AiCookWorld *w, int seat, const Dish *d) {
     const AiCookObject *best = NULL;
@@ -4190,7 +4207,8 @@ void ai_cooking_begin(const AiCookCamp *camp, const AiCookWorld *world) {
     if (order_seat >= 0) order_reason = "camp ended", order_publish(AI_COOK_ORDER_FAILED);
     order_seat = -1;
     atomic_store(&order_request, 0);
-    atomic_store(&order_public_count, 0);
+    order_held = 0;
+    publish_queue(world);
     driven = 0;
     served_any = 0;
     corr_next = 0;
@@ -4377,16 +4395,53 @@ int ai_cooking_order_status(int *item, int *variant, const char **reason) {
     return atomic_load(&order_public);
 }
 
-int ai_cooking_order_phase(int *level) {
-    if (level) *level = atomic_load(&order_public_level);
-    return atomic_load(&order_public_phase);
+int ai_cooking_order_queue(AiCookOrderEntry out[AI_COOK_ORDER_MAX]) {
+    int n = 0;
+    for (int i = 0; i < SLOTS; ++i) {
+        const int packed = atomic_load(&order_public_queue[i]);
+        if (!packed) break;
+        const int code = (packed & 127) - 1;
+        out[n++] = (AiCookOrderEntry){AI_COOK_FIRST_INGREDIENT + code / 2, code & 1, (AiCookOrderStage)(packed >> 8 & 15), packed >> 12};
+    }
+    return n;
+}
+
+static int order_live(int slot) {
+    return order_seat >= 0 && slot < order_count && !(order_done >> slot & 1);
+}
+
+/* The unserved dish the player asked for first among those with a ticket of at least `from`; -1 when none. */
+static int order_next(int from) {
+    int best = -1;
+    for (int i = 0; i < SLOTS; ++i)
+        if (order_live(i) && order_ticket[i] >= from && (best < 0 || order_ticket[i] < order_ticket[best])) best = i;
+    return best;
+}
+
+static void publish_queue(const AiCookWorld *w) {
+    int n = 0;
+    for (int i = order_next(0); i >= 0 && n < SLOTS; i = order_next(order_ticket[i] + 1)) {
+        const Agent *a = &agents[order_seat];
+        const Dish *d = &a->dish[i];
+        const int handling = i == order_slot && (a->act.kind == ACT_PICK_INGREDIENT || a->act.kind == ACT_PLACE_INGREDIENT ||
+                                                 ai_cooking_seat_carry(w, order_seat, NULL) == AI_COOK_CARRY_FOOD);
+        const int returning = item_availability(w, order_seat, order_items[i]) == AI_COOK_RESPAWNING;
+        const AiCookOrderStage stage = dish_active(d) ? d->phase == DISH_COOKING ? AI_COOK_STAGE_COOKING : AI_COOK_STAGE_SERVING
+                                       : handling     ? AI_COOK_STAGE_INGREDIENT
+                                       : returning    ? AI_COOK_STAGE_RETURNING
+                                                      : AI_COOK_STAGE_WAITING;
+        const int level = stage == AI_COOK_STAGE_COOKING && d->level > 0 ? d->level : 0;
+        atomic_store(&order_public_queue[n++], (1 + (order_items[i] - AI_COOK_FIRST_INGREDIENT) * 2 + order_variants[i]) |
+                                                   stage << 8 | level << 12);
+    }
+    for (int q = order_held; q > 0 && n < SLOTS; q >>= 7) atomic_store(&order_public_queue[n++], (q & 127) | AI_COOK_STAGE_WAITING << 8);
+    atomic_store(&order_public_count, n);
+    for (; n < SLOTS; ++n) atomic_store(&order_public_queue[n], 0);
 }
 
 static void order_publish(int state) {
-    if (state == AI_COOK_ORDER_RUNNING) atomic_store(&order_public_phase, 0), atomic_store(&order_public_level, 0);
     atomic_store(&order_public_item, order_item);
     atomic_store(&order_public_variant, order_variant);
-    atomic_store(&order_public_count, state == AI_COOK_ORDER_RUNNING ? order_count : 0);
     atomic_store(&order_public, state);
 }
 
@@ -4403,8 +4458,34 @@ static void order_finish(int state, const char *reason) {
     finish_action(a);
     a->profile = NULL;
     order_seat = -1;
+    if (state != AI_COOK_ORDER_DONE) order_held = 0;
     order_reason = reason;
     order_publish(state);
+}
+
+static int order_frames_for(int item) {
+    const AiCookFood *f = food_of(item);
+    return f ? f->total_frames : 900;
+}
+
+/* Adds a dish to the running order: a new slot, or the slot of a served dish the cursor has finished with. */
+static int order_add(int item, int variant) {
+    Agent *a = &agents[order_seat];
+    int slot = 0;
+    while (slot < order_count && (!(order_done >> slot & 1) || a->dish[slot].phase != DISH_NONE ||
+                                  (a->act.kind != ACT_NONE && a->act.slot == slot))) ++slot;
+    if (slot >= SLOTS) return 0;
+    if (slot == order_count) ++order_count;
+    a->reserved_pot[slot] = a->planned_unit[slot] = -1;
+    a->plan[slot].valid = 0;
+    order_items[slot] = item;
+    order_variants[slot] = variant;
+    order_ticket[slot] = order_next_ticket++;
+    order_retry[slot] = 0;
+    order_done &= ~(1u << slot);
+    order_delivered = 0;
+    order_budget += order_frames_for(item);
+    return 1;
 }
 
 static void order_begin(const AiCookWorld *w, int item, int variant) {
@@ -4439,14 +4520,12 @@ static void order_begin(const AiCookWorld *w, int item, int variant) {
     a->rng = ai_cook_stream(camp_seed, 0x51u + (uint32_t)seat);
     a->wait = 2;
     order_seat = seat;
-    order_count = 1;
+    order_count = order_next_ticket = 0;
     order_slot = order_done = 0;
+    order_budget = 45 * FPS;
     order_last_plate = meal_on_plate ? plate->linked : -1;
     order_last_start = -10000;
-    memset(order_retry, 0, sizeof(order_retry));
-    order_items[0] = item;
-    order_variants[0] = variant;
-    order_delivered = 0;
+    order_add(item, variant);
     order_blocked_frames = order_frames = 0;
     order_reason = NULL;
     Json j = {0};
@@ -4454,6 +4533,15 @@ static void order_begin(const AiCookWorld *w, int item, int variant) {
     jadd(&j, "variant", "%d", variant);
     emit(seat, "PLAYER_ORDER_START", &j, "player order: item %d in the %s", item, variant ? "cooking pot" : "frying pan");
     order_publish(AI_COOK_ORDER_RUNNING);
+}
+
+/* A used ingredient comes back to the table after a while (about 25 s for rabbit meat, log 043). While a dish still waits
+ * for one and there is time to cook it, the order is not stuck. */
+static int order_ingredient_returning(const AiCookWorld *w, const Agent *a) {
+    for (int i = 0; i < order_count; ++i)
+        if (order_live(i) && !dish_active(&a->dish[i]) && item_availability(w, order_seat, order_items[i]) == AI_COOK_RESPAWNING &&
+            (w->time_frozen || new_dish_safe_frames(a, order_items[i]) + a->profile->finish_margin <= w->frames_left)) return 1;
+    return 0;
 }
 
 /* Ends an order that cannot go on: the seat changed, the camp stopped, or the flow has waited too long. */
@@ -4468,13 +4556,11 @@ static void order_watch(const AiCookWorld *w) {
     /* Waiting for the cookware is the game's time, not a blocked order: only count waits with no dish cooking. */
     const int cooking = active_dishes(a) > 0;
     order_blocked_frames = a->act.kind == ACT_NONE && a->blocker && !cooking ? order_blocked_frames + 1 : 0;
-    int level = 0;
-    for (int slot = 0; slot < SLOTS; ++slot)
-        if (dish_active(&a->dish[slot]) && a->dish[slot].level > level) level = a->dish[slot].level;
-    const int carrying = ai_cooking_seat_carry(w, order_seat, NULL) == AI_COOK_CARRY_DISH;
-    if (order_count > 1) level = a->dish[order_slot].level > 0 ? a->dish[order_slot].level : 0;
-    atomic_store(&order_public_phase, carrying ? 2 : dish_active(&a->dish[order_slot]) ? 1 : 0);
-    atomic_store(&order_public_level, level);
+    if (a->act.kind == ACT_NONE && !cooking && order_ingredient_returning(w, a)) {
+        --order_frames;
+        order_blocked_frames = 0;
+        return;
+    }
     if (a->pc <= 1 && !cooking && order_blocked_frames > FPS / 2 && !feasible_new_dish(w, a)) {
         order_finish(AI_COOK_ORDER_FAILED, "not enough time");
         return;
@@ -4484,12 +4570,7 @@ static void order_watch(const AiCookWorld *w) {
         order_finish(AI_COOK_ORDER_FAILED, a->pc <= 1 ? "no ingredient or cookware" : "stuck");
         return;
     }
-    int limit = 45 * FPS;
-    for (int i = 0; i < order_count; ++i) {
-        const AiCookFood *f = food_of(order_items[i]);
-        limit += f ? f->total_frames : 900;
-    }
-    if (order_frames > limit) { order_finish(AI_COOK_ORDER_FAILED, "timeout"); return; }
+    if (order_frames > order_budget) { order_finish(AI_COOK_ORDER_FAILED, "timeout"); return; }
 }
 
 static void focus_order(Agent *a, int slot, AiCookOp op) {
@@ -4536,8 +4617,8 @@ static void schedule_orders(const AiCookWorld *w, int seat, AiCookInput *in) {
     else {
         /* Stagger starts to leave time for three bites on the single player plate. */
         if (!active_dishes(a) || a->now - order_last_start >= EAT_FIRST_BITE_FRAMES + 2 * 64) {
-            for (int i = 0; i < order_count; ++i) {
-                if ((order_done >> i & 1) || dish_active(&a->dish[i]) || order_retry[i] > a->now) continue;
+            for (int i = order_next(0); i >= 0; i = order_next(order_ticket[i] + 1)) {
+                if (dish_active(&a->dish[i]) || order_retry[i] > a->now) continue;
                 focus_order(a, i, AI_COOK_OP_RESERVE_COOKWARE);
                 if (feasible_new_dish(w, a) && plan_recipe(w, seat, i, -1, &why)) {
                     focus_order(a, i, AI_COOK_OP_PICK_INGREDIENT);
@@ -4561,19 +4642,20 @@ void ai_cooking_frame(const AiCookWorld *world, int enabled, AiCookInput out[AI_
     ai_cooking_learn_hover(world);
     watch_plates(world);
     const int request = atomic_exchange(&order_request, 0);
-    if (request < 0) order_finish(AI_COOK_ORDER_CANCELLED, "cancelled");
-    for (int q = request; q > 0; q >>= 7) {
-        const int code = (q & 127) - 1;
+    if (request < 0) order_held = 0, order_finish(AI_COOK_ORDER_CANCELLED, "cancelled");
+    int held = 0;
+    for (int q = order_held; q > 0; q >>= 7) ++held;
+    for (int q = request; q > 0 && held < SLOTS; q >>= 7) order_held |= (q & 127) << (7 * held++);
+    while (order_held > 0) {
+        const int code = (order_held & 127) - 1;
         const int item = AI_COOK_FIRST_INGREDIENT + code / 2;
         if (order_seat < 0) {
             order_begin(world, item, code & 1);
-            if (order_seat < 0) break;
-        } else if (order_count < SLOTS) {
-            order_items[order_count] = item;
-            order_variants[order_count++] = code & 1;
-            order_delivered = 0;
-            atomic_store(&order_public_count, order_count);
+            if (order_seat < 0) { order_held = 0; break; }
+        } else if (!order_add(item, code & 1)) {
+            break;
         }
+        order_held >>= 7;
     }
     order_watch(world);
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) {
@@ -4626,6 +4708,7 @@ void ai_cooking_frame(const AiCookWorld *world, int enabled, AiCookInput out[AI_
         }
     }
     watch_pots(world);
+    publish_queue(world);
     driven = mask;
 }
 

@@ -531,11 +531,13 @@ struct Model {
         --w.object_count;
     }
 
+    int ingredient_respawn_frames = 30;
+
     void Respawn(int item, int subtype) {
         const auto home = food_home[item];
         AiCookObject& o = Add(next_unit++, subtype, item, home.first, home.second);
         o.state = AI_COOK_FOOD_SPAWNING;
-        Timer(&o) = 30;
+        Timer(&o) = ai_cooking_is_seasoning(item) ? 30 : ingredient_respawn_frames;
     }
 
     // While a released seasoning flies to a cookware, the cursor over it reports the cookware, not its station (log 040).
@@ -1977,9 +1979,11 @@ void NativeGateTest() {
     choices.objects[4].state = AI_COOK_FOOD_SPAWNING;
     choices.objects[5].state = AI_COOK_FOOD_UNHOVERED;
     int ingredients[8]{};
-    CHECK(ai_cooking_available_ingredients(&choices, ingredients, 8) == 2);
-    CHECK(ingredients[0] == 120 && ingredients[1] == 125);
-    CHECK(ai_cooking_available_ingredients(&choices, ingredients, 1) == 1);
+    unsigned char returning[8]{};
+    CHECK(ai_cooking_table_ingredients(&choices, ingredients, returning, 8) == 4);
+    CHECK(ingredients[0] == 120 && ingredients[1] == 122 && ingredients[2] == 124 && ingredients[3] == 125);
+    CHECK(!returning[0] && returning[1] && returning[2] && !returning[3]);
+    CHECK(ai_cooking_table_ingredients(&choices, ingredients, nullptr, 1) == 1);
     struct Case {
         size_t at;
         std::vector<uint8_t>* object;
@@ -3589,8 +3593,9 @@ void PlayerOrderSlowCookTest() {
             for (; frames < 5000; ++frames) {
                 model.Step(0);
                 if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
-                int level = 0;
-                if (ai_cooking_order_phase(&level) == 1) saw_cooking_phase = 1, max_level = std::max(max_level, level);
+                AiCookOrderEntry queue[AI_COOK_ORDER_MAX];
+                if (ai_cooking_order_queue(queue) == 1 && queue[0].stage == AI_COOK_STAGE_COOKING)
+                    saw_cooking_phase = 1, max_level = std::max(max_level, queue[0].level);
             }
         }
         g_model = nullptr;
@@ -3789,6 +3794,103 @@ void NativeStationLatchTest() {
         CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_DONE);
         CHECK(m.station_rejects == 0 && failed == 0);
         CHECK(m.sub5 == count && m.sub4 >= count && seasoned >= count);
+    }
+}
+
+// A served dish frees its place at once: the player keeps the queue full, in the order asked, without waiting for all
+// four, and the same dish may be asked for again.
+void PlayerRollingQueueTest() {
+    SetFoodTable();
+    Model m(0);
+    m.native_stations = true;
+    g_events.clear();
+    g_model = &m;
+    ai_cooking_set_event_sink(PendingSink);
+    const auto camp = Camp(5);
+    m.w.frames_left = 20000;
+    const int items[] = {126, 124, 125, 123, 126, 126, 124};
+    constexpr int total = 7;
+    int added = 0, frames = 0, refills = 0, stages = 0;
+    {
+        Quiet quiet;
+        ai_cooking_begin(&camp, &m.w);
+        m.Step(0);
+        for (; added < 4; ++added) ai_cooking_order(items[added], added % 2);
+        ai_cooking_order(123, 0); // full: refused
+        for (; frames < 9000; ++frames) {
+            m.Step(0);
+            AiCookOrderEntry q[AI_COOK_ORDER_MAX];
+            const int n = ai_cooking_order_queue(q);
+            CHECK(n == ai_cooking_order_count() && n <= 4);
+            for (int i = 0; i < n; ++i) {
+                stages |= 1 << q[i].stage;
+                CHECK(q[i].level >= 0 && q[i].level <= 3);
+            }
+            if (n) CHECK(q[n - 1].item == items[added - 1] && q[n - 1].variant == (added - 1) % 2);
+            if (n && n < 4 && added < total) {
+                ai_cooking_order(items[added], added % 2);
+                ++added, ++refills;
+            }
+            if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+        }
+    }
+    g_model = nullptr;
+    int failed = 0, ends = 0;
+    for (const Event& e : g_events) failed += e.name == "FAIL", ends += e.name == "PLAYER_ORDER_END";
+    std::printf("ROLLING served=%d refills=%d frames=%d failed=%d ends=%d stages=%x\n", m.sub5, refills, frames, failed, ends, stages);
+    CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_DONE);
+    CHECK(added == total && refills == 3 && m.sub5 == total && failed == 0 && ends == 1);
+    // All five stages: the third order of 126 may have to wait for its ingredient.
+    CHECK((stages | 1 << AI_COOK_STAGE_RETURNING) == 31 && ai_cooking_order_count() == 0);
+}
+
+// The same ingredient twice: it returns about 25 s after the first use (log 043). The order waits for it instead of
+// ending as "no ingredient", cooks the others meanwhile, and gives up only when the time left is too short.
+void PlayerReturningIngredientTest() {
+    SetFoodTable();
+    for (int scenario : {0, 1, 2}) {
+        Model m(0);
+        m.native_stations = true;
+        m.ingredient_respawn_frames = scenario == 2 ? 100000 : 1500;
+        g_events.clear();
+        g_model = &m;
+        ai_cooking_set_event_sink(PendingSink);
+        const auto camp = Camp(5);
+        int frames = 0, waited = 0, other_done_at = 0, second_started_at = 0;
+        {
+            Quiet quiet;
+            ai_cooking_begin(&camp, &m.w);
+            m.Step(0);
+            ai_cooking_order(126, 0);
+            ai_cooking_order(126, 1);
+            if (scenario == 1) ai_cooking_order(124, 1);
+            for (; frames < 6500; ++frames) {
+                m.Step(0);
+                AiCookOrderEntry q[AI_COOK_ORDER_MAX];
+                const int n = ai_cooking_order_queue(q);
+                bool other = false;
+                for (int i = 0; i < n; ++i) {
+                    other |= q[i].item == 124;
+                    if (q[i].item != 126 || q[i].variant != 1) continue;
+                    waited += q[i].stage == AI_COOK_STAGE_RETURNING;
+                    if (q[i].stage == AI_COOK_STAGE_COOKING && !second_started_at) second_started_at = frames;
+                }
+                if (!other && !other_done_at) other_done_at = frames;
+                if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+            }
+        }
+        g_model = nullptr;
+        const char* reason = nullptr;
+        const int state = ai_cooking_order_status(nullptr, nullptr, &reason);
+        std::printf("RETURNING scenario=%d served=%d frames=%d waited=%d left=%d status=%s\n", scenario, m.sub5, frames, waited,
+                    m.w.frames_left, reason ? reason : "-");
+        CHECK(waited > 600 && ai_cooking_driven_mask() == 0);
+        if (scenario == 2) {
+            CHECK(state == AI_COOK_ORDER_FAILED && m.sub5 == 1 && m.w.frames_left > 0);
+        } else {
+            CHECK(state == AI_COOK_ORDER_DONE && m.sub5 == (scenario ? 3 : 2));
+            if (scenario == 1) CHECK(other_done_at < second_started_at);
+        }
     }
 }
 
@@ -4013,6 +4115,8 @@ int main(int argc, char** argv) {
     OrderWhileEatingTest();
     PlayerBatchTest();
     NativeStationLatchTest();
+    PlayerRollingQueueTest();
+    PlayerReturningIngredientTest();
     PlayerWrongPickupRecoveryTest();
     PlayerHeldHoverFaultTest();
     PlayerOrderSlowCookTest();

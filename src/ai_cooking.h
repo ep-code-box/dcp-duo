@@ -170,11 +170,23 @@ typedef enum {
     AI_COOK_ORDER_FAILED
 } AiCookOrderState;
 void ai_cooking_order(int item, int variant);
-int ai_cooking_order_count(void);
+int ai_cooking_order_count(void); /* dishes not served yet */
 int ai_cooking_order_status(int *item, int *variant, const char **reason);
-/* While an order runs: 0 getting the ingredient into the cookware, 1 cooking (level in *level, 0..3), 2 carrying the dish
- * to a plate. Any thread. */
-int ai_cooking_order_phase(int *level);
+enum { AI_COOK_ORDER_MAX = AI_COOK_POTS };
+typedef enum {
+    AI_COOK_STAGE_WAITING,
+    AI_COOK_STAGE_RETURNING,  /* its ingredient was used and is not back on the table yet */
+    AI_COOK_STAGE_INGREDIENT, /* on its way into the cookware */
+    AI_COOK_STAGE_COOKING,    /* level 0..3 */
+    AI_COOK_STAGE_SERVING     /* ready, or on its way to a plate */
+} AiCookOrderStage;
+typedef struct {
+    int item, variant;
+    AiCookOrderStage stage;
+    int level;
+} AiCookOrderEntry;
+/* The dishes not served yet, first asked for first; a served dish leaves the queue and frees its place. Any thread. */
+int ai_cooking_order_queue(AiCookOrderEntry out[AI_COOK_ORDER_MAX]);
 /* Opt-in test capture into the current game log; off at startup, not persisted. Any thread. */
 void ai_cooking_set_recording(int on);
 int ai_cooking_recording(void);
@@ -279,8 +291,9 @@ int ai_cooking_select_build_for_tests(const char *game);
 void ai_cooking_run_handler_for_tests(int site, GuestRegs *regs);
 /* The latest camp frame for the bottom-screen dashboard (any thread): the sequence number, 0 before the first camp. */
 unsigned ai_cooking_snapshot(AiCookWorld *out);
-/* Unique ingredients currently free on the camp table; excludes held, cooking and spawning objects. */
-int ai_cooking_available_ingredients(const AiCookWorld *world, int *items, int capacity);
+/* Unique ingredients of the camp table in item order. returning (may be NULL) is set for one that is used up for now and
+ * coming back; ingredients that are only in cookware or on plates are left out. */
+int ai_cooking_table_ingredients(const AiCookWorld *world, int *items, unsigned char *returning, int capacity);
 int ai_cooking_read_camp_for_tests(uint64_t manager, AiCookWorld *world);
 int ai_cooking_camp_time_frozen_for_tests(void);
 /* The raw button the virtual pad uses for the camp confirm, -1 before a pad was built. */
