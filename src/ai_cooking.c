@@ -4443,6 +4443,10 @@ static void order_watch(const AiCookWorld *w) {
     if (order_count > 1) level = a->dish[order_slot].level > 0 ? a->dish[order_slot].level : 0;
     atomic_store(&order_public_phase, carrying ? 2 : dish_active(&a->dish[order_slot]) ? 1 : 0);
     atomic_store(&order_public_level, level);
+    if (a->pc <= 1 && !cooking && order_blocked_frames > FPS / 2 && !feasible_new_dish(w, a)) {
+        order_finish(AI_COOK_ORDER_FAILED, "not enough time");
+        return;
+    }
     if (order_blocked_frames > (a->pc <= 1 ? 4 : 20) * FPS)
     {
         order_finish(AI_COOK_ORDER_FAILED, a->pc <= 1 ? "no ingredient or cookware" : "stuck");

@@ -389,6 +389,7 @@ void OrderStatus() {
             {"replaced", "다른 요리로 바꿨습니다"}, {"no player cursor", "1P 커서가 없습니다"},
             {"not cooking now", "지금은 요리 시간이 아닙니다"}, {"online camp", "온라인 캠프에서는 쓸 수 없습니다"},
             {"camp ended", "캠프가 끝났습니다"},     {"no ingredient or cookware", "재료나 조리기구가 비지 않았습니다"},
+            {"not enough time", "남은 시간이 부족합니다"},
             {"stuck", "진행이 막혀 멈췄습니다"},     {"timeout", "시간이 너무 걸려 멈췄습니다"}};
         why = reason;
         for (const auto& r : kReasons) {

@@ -236,12 +236,21 @@ uint64_t ai_cooking_find_food_table(const uint8_t *image, uint64_t size) {
     return found;
 }
 
+/* 0x56f5e0 as ai_cooking_locate found it, before any patch: a hook installed there later changes its first bytes. */
+static const uint8_t *located_transform;
+enum { POINT_TRANSFORM = 0x56f5e0 };
+
 const char *ai_cooking_locate(const uint8_t *image, uint64_t size, const char *game, AiCookSites *out) {
     static char reason[160];
     const KnownBuild *known = find_build(game);
     memset(out, 0, sizeof(*out));
+    located_transform = NULL;
     if (!known) return "not a supported build";
     if (!image) return "no game image";
+    static const uint8_t transform_entry[] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x50,0xc5,0xfa,0x10,0x01};
+    if (!strcmp(game, "CUSA10209-1.00") && size >= POINT_TRANSFORM + sizeof(transform_entry) &&
+        !memcmp(image + POINT_TRANSFORM, transform_entry, sizeof(transform_entry)))
+        located_transform = image + POINT_TRANSFORM;
     for (int i = 0; i < AI_COOK_SITE_COUNT; ++i) {
         uint64_t at = 0;
         const SiteWindow *window = i == AI_COOK_SITE_HELD_DEVICE_MOTION ? &kHeldDeviceSite : &kWindows[i];
@@ -566,11 +575,11 @@ static int map_point(int destination, int source, float x, float y, float out[2]
     if (index == point_map_count) {
         if (index == 16) return 0;
         float a[2], b[2], c[2], in[2] = {0, 0};
-        point_transform((uint64_t)(uintptr_t)a, destination, source, (uint64_t)(uintptr_t)in);
+        (void)GUEST_CALL(uint64_t, point_transform, (uint64_t)(uintptr_t)a, destination, source, (uint64_t)(uintptr_t)in);
         in[0] = 64;
-        point_transform((uint64_t)(uintptr_t)b, destination, source, (uint64_t)(uintptr_t)in);
+        (void)GUEST_CALL(uint64_t, point_transform, (uint64_t)(uintptr_t)b, destination, source, (uint64_t)(uintptr_t)in);
         in[0] = 0; in[1] = 64;
-        point_transform((uint64_t)(uintptr_t)c, destination, source, (uint64_t)(uintptr_t)in);
+        (void)GUEST_CALL(uint64_t, point_transform, (uint64_t)(uintptr_t)c, destination, source, (uint64_t)(uintptr_t)in);
         for (int axis = 0; axis < 2; ++axis) {
             if (!isfinite(a[axis]) || !isfinite(b[axis]) || !isfinite(c[axis])) return 0;
             point_maps[index].origin[axis] = a[axis];
@@ -1220,11 +1229,9 @@ int ai_cooking_install(uint8_t *image, uint64_t size, uint64_t entry, const char
     installed = 1;
     image_base = image;
     image_bytes = size;
-    point_transform = NULL;
-    static const uint8_t transform_entry[] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x50,0xc5,0xfa,0x10,0x01};
-    if (!strcmp(game, "CUSA10209-1.00") && size >= 0x56f5e0 + sizeof(transform_entry) &&
-        !memcmp(image + 0x56f5e0, transform_entry, sizeof(transform_entry)))
-        point_transform = (PointTransform)(uintptr_t)(image + 0x56f5e0);
+    point_transform = located_transform && located_transform == image + POINT_TRANSFORM
+                          ? (PointTransform)(uintptr_t)located_transform : NULL;
+    if (!point_transform) puts("AI Cooking: the camp's point transform was not verified; aiming uses unmapped points");
     AiCookFood table[64];
     int first = 0;
     const int items = ai_cooking_read_food_table(image, size, sites->food_table, table, 64, &first);
