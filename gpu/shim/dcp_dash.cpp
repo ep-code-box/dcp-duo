@@ -1039,11 +1039,12 @@ extern "C" void dcp_dash_frame(int width, int height, int down, float x, float y
     ImGui::NewFrame();
 
     {
-        // The rune window wants an answer now: show the dungeon tab while it is open.
+        // The rune window wants an answer now: show the dungeon tab while it is open. Not over the touchpad: the player is
+        // pointing with it (at the runes too), and the panel must not vanish under the finger.
         static bool was_open = false;
         RuneSnapshot r;
         const bool open = dungeon_assist_rune_snapshot(&r) != 0 && r.open;
-        if (open && !was_open && DcpOverlay::CurrentDashMenu() == DcpOverlay::DashMenu::None) tab = 0;
+        if (open && !was_open && tab != 5 && DcpOverlay::CurrentDashMenu() == DcpOverlay::DashMenu::None) tab = 0;
         was_open = open;
     }
     DrawBackdrop(io.DisplaySize);
