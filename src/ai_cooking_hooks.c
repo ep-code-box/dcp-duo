@@ -1005,6 +1005,7 @@ static void manager_frame_body(GuestRegs *regs) {
     int remote = 0;
     for (int seat = 0; seat < AI_COOK_SEATS; ++seat) remote |= camp_world.seats[seat].kind == AI_COOK_SEAT_REMOTE;
     if (remote && !online_logged++) puts(LOG "a remote player is seated; AI Cooking stays off in online camps");
+    if (remote && ai_cooking_order_count() > 0) ai_cooking_order(-1, 0); /* a player joined during an order */
     if (camp_observer)
         camp_observer(camp_world.timer, camp_world.frames_left,
                       u8_at(manager + kLayout.manager_phase) == kLayout.cooking_phase, remote);

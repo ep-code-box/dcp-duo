@@ -874,8 +874,15 @@ void dcp_android_patches_install(const DcpAndroidPatchPlan *plan, const char *ap
     (void)pointer_located;
 #endif
     ai_cooking_set_enabled(s->ai_companion_cooking);
+#ifdef DCP_DASH
+    /* Duo: a camp without remote players cooks with Online Play on too. Every camp frame still turns it off while a
+     * remote player is seated, and a served dish keeps the run off the leaderboards. */
+    const int cooking_online = 0;
+#else
+    const int cooking_online = plan->online_play;
+#endif
     const int cooking = plan->region_bytes[DCP_PATCH_AI_COOKING] &&
-                        ai_cooking_install(image, size, entry, plan->build_key, plan->online_play,
+                        ai_cooking_install(image, size, entry, plan->build_key, cooking_online,
                                            cooking_failure ? NULL : &cooking_sites,
                                            cooking_failure, REGION(DCP_PATCH_AI_COOKING));
     dcpgpu_set_feature(DCP_GPU_FEATURE_AI_COMPANION_COOKING, cooking);
