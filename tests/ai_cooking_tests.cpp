@@ -446,6 +446,9 @@ struct Model {
     int animationGap = 0, blockedFrames = 0, prematurePresses = 0;
     int foodBusy = 0, latchDelay = 0, earlyReleases = 0, foodWaited = 0;
     int first_level_frames = 180; // the game's slower foods stay at level 0 far longer
+    // The station's own rules, read in CUSA10209 1.00 (0x380950, 0x37f320, 0x3803d0, 0x385130, 0x386210).
+    bool native_stations = false;
+    int station_rejects = 0; // clicks inside a control that a station not in state 12 dropped
 
     bool held_hover_fault_carry_food = false;
 
@@ -478,6 +481,7 @@ struct Model {
             AiCookObject& station = Add(123 + k, k, 0, stations[k], -95);
             StationControls(stations[k], station.control);
             station.controls_valid = 1;
+            station.state = AI_COOK_STATION_HOVERED; // native_stations drives it by the game's rules
         }
         for (int k = 0; k < 4; ++k) Add(127 + k, 4 + k, 0, 0, 0);
         for (int k = 0; k < 4; ++k) Add(131 + k, 8 + k, 0, 0, 0);
@@ -534,6 +538,48 @@ struct Model {
         Timer(&o) = 30;
     }
 
+    // While a released seasoning flies to a cookware, the cursor over it reports the cookware, not its station (log 040).
+    bool SeasoningInFlight(int pot) {
+        for (int i = 0; i < w.object_count; ++i) {
+            const AiCookObject& o = w.objects[i];
+            if (o.group == AI_COOK_FOOD && ai_cooking_is_seasoning(o.item) && o.state == AI_COOK_FOOD_RELEASED &&
+                o.target == Of(AI_COOK_COOKWARE, pot)->unit) return true;
+        }
+        return false;
+    }
+
+    void NativeStations() {
+        for (int k = 0; k < 4; ++k) {
+            AiCookObject *station = Of(AI_COOK_STATION, k), *pot = Of(AI_COOK_COOKWARE, k);
+            bool on_station = false, keeps = false;
+            for (int s = 0; s < 4; ++s) {
+                if (!w.seats[s].has_cursor) continue;
+                const AiCookCarry carry = ai_cooking_seat_carry(&w, s, nullptr);
+                const int hover = w.seats[s].hover_unit;
+                on_station |= hover == station->unit && carry == AI_COOK_CARRY_NONE;
+                keeps |= (hover == station->unit || hover == pot->unit) &&
+                         (carry == AI_COOK_CARRY_NONE || carry == AI_COOK_CARRY_SEASONING);
+            }
+            const bool cooking = pot->linked >= 0 && pot->level > 0;
+            if (station->state == AI_COOK_STATION_PRESSED) {
+                if (pot->state != AI_COOK_POT_STIRRING) station->state = AI_COOK_IDLE;
+            } else if (station->state == AI_COOK_STATION_HOVERED) {
+                if (!on_station || !cooking) station->state = AI_COOK_IDLE;
+            } else if (on_station && cooking && pot->state == AI_COOK_POT_COOKING && !(w.frame & 3)) {
+                station->state = AI_COOK_STATION_HOVERED;
+            }
+            const bool seasoning_over = keeps && !on_station && [&] {
+                for (int s = 0; s < 4; ++s)
+                    if (w.seats[s].hover_unit == pot->unit && ai_cooking_seat_carry(&w, s, nullptr) == AI_COOK_CARRY_SEASONING) return true;
+                return false;
+            }();
+            if (cooking && pot->state == AI_COOK_POT_COOKING && (station->state == AI_COOK_STATION_HOVERED || seasoning_over))
+                pot->state = AI_COOK_POT_HIGHLIGHTED;
+            else if (pot->state == AI_COOK_POT_HIGHLIGHTED && !keeps && station->state != AI_COOK_STATION_PRESSED)
+                pot->state = AI_COOK_POT_COOKING;
+        }
+    }
+
     int Hover(int seat) {
         const AiCookSeat& s = w.seats[seat];
         const AiCookCarry carry = ai_cooking_seat_carry(&w, seat, nullptr);
@@ -562,6 +608,9 @@ struct Model {
             for (int c = 0; c < 2; ++c)
                 if (InControl(station->control[c], s.x, s.y)) best = station->unit, best_d = 0.0f;
         }
+        if (native_stations && carry == AI_COOK_CARRY_NONE)
+            for (int k = 0; k < 4; ++k)
+                if (best == Of(AI_COOK_STATION, k)->unit && SeasoningInFlight(k)) best = Of(AI_COOK_COOKWARE, k)->unit;
         if (carry == AI_COOK_CARRY_NONE && rect_hover) {
             int top = -1;
             for (int i = 0; i < w.object_count; ++i) {
@@ -645,6 +694,11 @@ struct Model {
             const bool accepted = !std::strcmp(branch, "STIR") || !std::strcmp(branch, "REMOVE");
             ai_cooking_native_click(seat, AI_COOK_STATION, h->index, branch, accepted, s.x, s.y);
             if (!accepted) return;
+            if (native_stations && h->state != AI_COOK_STATION_HOVERED) {
+                ++station_rejects;
+                return;
+            }
+            if (native_stations) h->state = AI_COOK_STATION_PRESSED;
             const bool stir = !std::strcmp(branch, "STIR");
             ++(stir ? sub14_stir : sub14_remove);
             if (stir && pot->state != AI_COOK_POT_HIGHLIGHTED) {
@@ -659,7 +713,8 @@ struct Model {
                 ++sub4;
             } else if (!stir && decline_lifts > 0) {
                 --decline_lifts;
-            } else if (!stir && pot->state == AI_COOK_POT_COOKING && pot->level >= lift_level) {
+            } else if (!stir && (pot->state == AI_COOK_POT_COOKING || (native_stations && pot->state == AI_COOK_POT_HIGHLIGHTED)) &&
+                       pot->level >= lift_level) {
                 ++sub5;
                 AiCookObject* carrier = Of(AI_COOK_CARRIER, h->index);
                 carrier->linked = pot->linked;
@@ -715,6 +770,9 @@ struct Model {
                 if (o.state == AI_COOK_POT_PLACED && ++t >= 30) o.state = AI_COOK_POT_COOKING, t = 0;
                 else if (o.state == AI_COOK_POT_STIRRING && --t <= 0) o.state = AI_COOK_POT_COOKING, ++o.level, t = 0;
                 else if (o.state == AI_COOK_POT_COOKING && o.level == 0 && ++t >= first_level_frames) ++o.level, t = 0;
+                else if (native_stations && (o.state == AI_COOK_POT_COOKING || o.state == AI_COOK_POT_HIGHLIGHTED)) {
+                    if (o.level >= 1 && o.level <= 3 && ++t >= kLevelFrames) ++o.level, t = 0;
+                }
                 else if (o.state == AI_COOK_POT_COOKING && (o.level == 1 || o.level == 2) && ++t >= kStirReadyFrames) {
                     if (!require_hover_for_stir || w.seats[0].hover_unit == Of(AI_COOK_STATION, o.index)->unit ||
                         std::hypot(w.seats[0].x - o.touch_x, w.seats[0].y - o.touch_y) < 48.0f)
@@ -832,6 +890,7 @@ struct Model {
                 for (int s = 0; s < 4; ++s) hovered |= w.seats[s].hover_unit == p.unit;
                 p.state = hovered ? 0 : p.state == 0 ? 1 : p.state;
             }
+        if (native_stations) NativeStations();
         AiCookInput in[4];
         ai_cooking_frame(&w, enabled, in);
         for (int s = 0; s < 4; ++s) {
@@ -3691,6 +3750,48 @@ void PlayerBatchTest() {
     CHECK(ai_cooking_order_count() == 0 && ai_cooking_driven_mask() == 0);
 }
 
+// Dropping a seasoning leaves the cookware highlighted under the cursor with its station idle, and the station answers no
+// click until the cursor has left both (log 040, 15:08:43: five stirs dropped in a row). No click may be wasted on it.
+void NativeStationLatchTest() {
+    SetFoodTable();
+    for (int count : {1, 2, 4}) {
+        Model m(0);
+        m.native_stations = true;
+        g_events.clear();
+        g_model = &m;
+        ai_cooking_set_event_sink(PendingSink);
+        const auto camp = Camp(5);
+        for (int k = 0; k < 4; ++k) {
+            auto* pot = m.Of(AI_COOK_COOKWARE, k);
+            const auto* station = m.Of(AI_COOK_STATION, k);
+            pot->positioned = 1;
+            pot->touch_x = (station->control[0][0] + station->control[0][2]) * 0.5f + 20.0f;
+            pot->touch_y = station->control[0][3] - 4.0f;
+        }
+        const int items[] = {126, 124, 125, 123};
+        int frames = 0;
+        {
+            Quiet quiet;
+            ai_cooking_begin(&camp, &m.w);
+            m.Step(0);
+            for (int i = 0; i < count; ++i) ai_cooking_order(items[i], i % 2);
+            for (; frames < 5000; ++frames) {
+                m.Step(0);
+                if (ai_cooking_order_status(nullptr, nullptr, nullptr) != AI_COOK_ORDER_RUNNING) break;
+            }
+        }
+        g_model = nullptr;
+        int failed = 0, seasoned = 0;
+        for (const Event& e : g_events) failed += e.name == "FAIL";
+        for (int i = 0; i < count; ++i) seasoned += m.seasoning_by_item[items[i]];
+        std::printf("STATION n=%d frames=%d stirs=%d lifts=%d seasonings=%d rejected=%d failed=%d\n", count, frames, m.sub4, m.sub5,
+                    seasoned, m.station_rejects, failed);
+        CHECK(ai_cooking_order_status(nullptr, nullptr, nullptr) == AI_COOK_ORDER_DONE);
+        CHECK(m.station_rejects == 0 && failed == 0);
+        CHECK(m.sub5 == count && m.sub4 >= count && seasoned >= count);
+    }
+}
+
 void PlayerDeliveryTest() {
     SetFoodTable();
     for (bool redirect : {false, true}) {
@@ -3911,6 +4012,7 @@ int main(int argc, char** argv) {
     OverlappingIngredientTest();
     OrderWhileEatingTest();
     PlayerBatchTest();
+    NativeStationLatchTest();
     PlayerWrongPickupRecoveryTest();
     PlayerHeldHoverFaultTest();
     PlayerOrderSlowCookTest();

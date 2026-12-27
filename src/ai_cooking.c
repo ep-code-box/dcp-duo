@@ -52,6 +52,7 @@ enum {
     NEVER_FED_BONUS = -150,
     NEAREST_UNKNOWN = 500,
     DROP_ARRIVE = 40,
+    LEAVE_COOKWARE = 160, /* from a cookware's touch point to clear table */
     TAP_SPEED = 2,
     TAP_GAP = 4,
     CURVE_MIN = 160,
@@ -492,12 +493,28 @@ static int pot_settled(const AiCookObject *c) {
                  c->state == AI_COOK_POT_UNHIGHLIGHTED);
 }
 
+/* The station takes a click (command 14) only in state 12 (0x3803d0 in CUSA10209 1.00), which it enters under an empty
+ * cursor while its cookware is in state 3 (0x380950). */
+static int station_hovered(const AiCookWorld *w, int pot) {
+    const AiCookObject *st = ai_cooking_object_of(w, AI_COOK_STATION, pot);
+    return st && st->state == AI_COOK_STATION_HOVERED;
+}
+
+/* A seasoning released over the cookware leaves it in state 0 with its station idle. An empty cursor on either keeps state 0
+ * (0x385130), and the station cannot enter state 12 meanwhile: only taking the cursor off both ends it. */
+static int highlight_latched(const AiCookWorld *w, int pot) {
+    const AiCookObject *c = ai_cooking_object_of(w, AI_COOK_COOKWARE, pot);
+    const AiCookObject *st = ai_cooking_object_of(w, AI_COOK_STATION, pot);
+    return c && st && c->level > 0 && c->state == AI_COOK_POT_HIGHLIGHTED && st->state != AI_COOK_STATION_HOVERED &&
+           st->state != AI_COOK_STATION_PRESSED;
+}
+
 /* The station handler needs a level above 0 and offers the stir control only below level 3 (0x3816af, 0x37b603); the
  * stir itself only starts while the cookware waits in state 0, which it enters part-way through each level. */
 static int stir_allowed(const AiCookWorld *w, const Dish *d) {
     const AiCookObject *c = ai_cooking_object_of(w, AI_COOK_COOKWARE, d->pot);
-    return c && c->linked == d->food_unit && c->state == AI_COOK_POT_HIGHLIGHTED && c->level >= 1 && c->level < STIR_LEVEL_LIMIT &&
-           ai_cooking_pot_state(w, d->pot) == AI_COOK_POT_IN_USE;
+    return c && station_hovered(w, d->pot) && c->linked == d->food_unit && c->state == AI_COOK_POT_HIGHLIGHTED &&
+           c->level >= 1 && c->level < STIR_LEVEL_LIMIT && ai_cooking_pot_state(w, d->pot) == AI_COOK_POT_IN_USE;
 }
 
 static int control_of(ActKind kind) {
@@ -3075,6 +3092,12 @@ static void cancel_seasoning(const AiCookWorld *w, int seat, int slot) {
     start_action(w, seat, ACT_CANCEL_OR_DROP, slot, unit, -1, -1, 0, "optional seasoning no longer fits before the dish overcooks");
 }
 
+/* Between the row of cookware and the plates: off the cookware and its station. */
+static void leave_cookware(const AiCookWorld *w, int seat, int pot, AiCookInput *in) {
+    const AiCookObject *c = ai_cooking_object_of(w, AI_COOK_COOKWARE, pot);
+    if (c) steer(&agents[seat], &w->seats[seat], c->touch_x, c->touch_y + LEAVE_COOKWARE, 0, in);
+}
+
 static int point_ready(const AiCookWorld *w, int seat, const Action *x, int hover) {
     if (hover != x->hover_unit) return 0;
     if (seat == order_seat && touch_placement && x->phase <= PH_SETTLE) {
@@ -3091,6 +3114,7 @@ static int point_ready(const AiCookWorld *w, int seat, const Action *x, int hove
             return pot_settled(target) && x->slot >= 0 && target->linked == agents[seat].dish[x->slot].food_unit;
     }
     if (x->kind == ACT_STIR && x->slot >= 0 && !stir_allowed(w, &agents[seat].dish[x->slot])) return 0;
+    if (x->kind == ACT_REMOVE_DISH && !station_hovered(w, x->pot)) return 0;
     const int control = control_of(x->kind);
     const AiCookObject *station = control >= 0 ? ai_cooking_object_of(w, AI_COOK_STATION, x->pot) : NULL;
     return !station || !station->controls_valid || inside_control(station, control, w->seats[seat].x, w->seats[seat].y);
@@ -3214,6 +3238,10 @@ static void run_action(const AiCookWorld *w, int seat, AiCookInput *in) {
             x->acquire_frames = x->frames;
             x->settle = x->context == AI_COOK_CARRY_NONE ? random_between(a, a->profile->settle_min, a->profile->settle_max)
                                                           : random_between(a, CARRY_SETTLE_MIN, CARRY_SETTLE_MAX);
+            return;
+        }
+        if (x->kind == ACT_REMOVE_DISH && highlight_latched(w, x->pot)) {
+            leave_cookware(w, seat, x->pot, in);
             return;
         }
         if (x->kind == ACT_CANCEL_OR_DROP && hover < 0 && (x->hover_stable >= HOVER_STABLE + 2 || (!player_touch && distance_to(s, x->aim_x, x->aim_y) < DROP_ARRIVE))) {
@@ -3519,6 +3547,10 @@ static void wait_opportunity(const AiCookWorld *w, int seat, int pot, AiCookInpu
             continue;
         const AiCookObject *c = ai_cooking_object_of(w, AI_COOK_COOKWARE, d->pot);
         if (c && c->positioned) {
+            if (highlight_latched(w, d->pot)) {
+                leave_cookware(w, seat, d->pot, in);
+                return;
+            }
             if (distance_to(s, c->touch_x, c->touch_y) > SEARCH_ARRIVE) steer(a, s, c->touch_x, c->touch_y, 1, in);
             return;
         }
