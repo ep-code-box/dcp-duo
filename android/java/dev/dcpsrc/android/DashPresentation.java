@@ -24,6 +24,7 @@ public class DashPresentation extends Presentation {
     static native int nativePollRequest();
     static native void nativeImage(int slot, Bitmap bitmap);
     static native void nativeTouch(int action, int pointer, float x, float y);
+    static native void nativePadTouch(int action, int finger, float x, float y, long timeMs);
     static native void nativeGesture(boolean active, float scale, float x, float y, float dx, float dy);
 
     private boolean suppressTouch;
@@ -138,6 +139,31 @@ public class DashPresentation extends Presentation {
         } catch (IOException ignored) { }
     }
 
+    /** Every finger for the touchpad tab, before the pinch filter below drops them. */
+    private static void padTouch(MotionEvent e) {
+        final int index = e.getActionIndex();
+        final long time = e.getEventTime();
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                nativePadTouch(0, e.getPointerId(index), e.getX(index), e.getY(index), time);
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                nativePadTouch(1, e.getPointerId(index), e.getX(index), e.getY(index), time);
+                break;
+            case MotionEvent.ACTION_MOVE:
+                for (int i = 0; i < e.getPointerCount(); i++)
+                    nativePadTouch(2, e.getPointerId(i), e.getX(i), e.getY(i), time);
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                nativePadTouch(3, 0, 0, 0, time);
+                break;
+            default:
+                break;
+        }
+    }
+
     private void pollRequest() {
         int request = nativePollRequest();
         if (request == 0) return;
@@ -196,12 +222,14 @@ public class DashPresentation extends Presentation {
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
                 nativeTouch(MotionEvent.ACTION_CANCEL, 0, 0, 0);
+                nativePadTouch(3, 0, 0, 0, 0);
                 nativeGesture(false, 1, 0, 0, 0, 0);
                 nativeSurface(null, 0, 0);
             }
         });
         view.setOnTouchListener((v, e) -> {
             int action = e.getActionMasked();
+            padTouch(e);
             if (action == MotionEvent.ACTION_DOWN) suppressTouch = false;
             if (e.getPointerCount() > 1 && !suppressTouch) {
                 // Cancel the ImGui press before a pinch: lifting a finger must not activate a tab or a recipe.

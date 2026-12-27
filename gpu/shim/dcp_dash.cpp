@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <chrono>
+#include <mutex>
 #include "dcp_settings.h"
 #include <atomic>
 #include <cstdio>
@@ -587,6 +588,15 @@ void RuneSection() {
     if (!shown) ImGui::TextWrapped("현재 룬으로 완성할 수 있는 룬 마법이 없습니다.");
 }
 
+// Where the touchpad panel is on the bottom screen; not shown on the other tabs.
+struct PadPanel {
+    bool shown = false;
+    float x = 0, y = 0, w = 1, h = 1;
+};
+std::mutex pad_mutex;
+PadPanel pad_panel;                // guarded by pad_mutex
+int pad_finger = -1;               // the finger that owns the pointer, guarded by pad_mutex
+
 // The bottom screen as the top picture, PS Vita style: the same touch path as touching the game itself, so the hand
 // cursor lands where the finger is on this 16:9 panel and a quick tap clicks.
 void TouchpadTab() {
@@ -598,19 +608,12 @@ void TouchpadTab() {
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("touchpad", ImVec2(w, h));
     const bool active = ImGui::IsItemActive();
-    static bool was_active = false;
-    constexpr uint64_t kFinger = 0xD0A5;
     const ImVec2 m = ImGui::GetIO().MousePos;
-    const float fx = std::fmin(1.0f, std::fmax(0.0f, (m.x - pos.x) / w));
-    const float fy = std::fmin(1.0f, std::fmax(0.0f, (m.y - pos.y) / h));
-    const uint64_t now = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    const DcpTouchArea area{0, 0, 1, 1};
-    DcpTouchscreen* screen = dcp_touchscreen_global();
-    if (active && !was_active) dcp_touchscreen_down(screen, kFinger, area, fx, fy, now);
-    else if (active) dcp_touchscreen_motion(screen, kFinger, area, fx, fy);
-    else if (was_active) dcp_touchscreen_up(screen, kFinger, area, fx, fy, now);
-    was_active = active;
+    {
+        // The fingers go to the game straight from the window's touch events (dcp_dash_pad_touch).
+        std::scoped_lock lock{pad_mutex};
+        pad_panel = {true, pos.x, pos.y, w, h};
+    }
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 end(pos.x + w, pos.y + h);
     dl->AddRectFilled(pos, end, IM_COL32(18, 12, 8, active ? 235 : 200), 24.0f);
@@ -978,6 +981,35 @@ extern "C" int dcp_dash_init() {
     return ok ? 1 : 0;
 }
 
+/// Every finger of the bottom screen as Android reports it (0 down, 1 up, 2 move, 3 cancel all), before the pinch filter
+/// and the 30 Hz redraw. The newest finger on the panel owns the pointer, so a resting palm does not block it, and a
+/// finger that went down on the panel is always released, whatever tab is shown by then.
+extern "C" void dcp_dash_pad_touch(int action, int finger, float x, float y, uint64_t time_ns) {
+    constexpr uint64_t kFinger = 0xD0A500;
+    const DcpTouchArea area{0, 0, 1, 1};
+    DcpTouchscreen* screen = dcp_touchscreen_global();
+    std::scoped_lock lock{pad_mutex};
+    const PadPanel& p = pad_panel;
+    const float fx = (x - p.x) / p.w, fy = (y - p.y) / p.h;
+    const float cx = std::fmin(1.0f, std::fmax(0.0f, fx)), cy = std::fmin(1.0f, std::fmax(0.0f, fy));
+    if (action == 0) {
+        if (!p.shown || fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+        if (pad_finger >= 0) dcp_touchscreen_cancel(screen, kFinger + pad_finger);
+        pad_finger = finger;
+        dcp_touchscreen_down(screen, kFinger + finger, area, cx, cy, time_ns);
+    } else if (action == 3) {
+        if (pad_finger >= 0) dcp_touchscreen_cancel(screen, kFinger + pad_finger);
+        pad_finger = -1;
+    } else if (finger == pad_finger) {
+        if (action == 2) {
+            dcp_touchscreen_motion(screen, kFinger + finger, area, cx, cy);
+        } else {
+            dcp_touchscreen_up(screen, kFinger + finger, area, cx, cy, time_ns);
+            pad_finger = -1;
+        }
+    }
+}
+
 /// One frame: size of the surface, the primary pointer, and the Java-loaded picture (GL texture, size; 0 when none).
 extern "C" void dcp_dash_frame(int width, int height, int down, float x, float y,
                                int pinching, float scale, float focus_x, float focus_y, float pan_x, float pan_y) {
@@ -1045,6 +1077,10 @@ extern "C" void dcp_dash_frame(int width, int height, int down, float x, float y
     ImGui::SetNextWindowPos(layout.content_pos);
     ImGui::SetNextWindowSize(layout.content_size);
     ImGui::Begin("dash", nullptr, flags);
+    if (tab != 5) {
+        std::scoped_lock pad_lock{pad_mutex};
+        pad_panel.shown = false;
+    }
     switch (tab) {
     case 0:
         DungeonTab();

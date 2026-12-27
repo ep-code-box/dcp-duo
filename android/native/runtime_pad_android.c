@@ -10,6 +10,9 @@
 #include "dcp_pad_owner.h"
 #include "dcpgpu.h"
 #include "dcp_touchscreen.h"
+#ifdef DCP_DASH
+#include "dungeon_assist.h"
+#endif
 #include "exit_game_hook.h"
 #include "network_access.h"
 #include "pad_android_map.h"
@@ -22,6 +25,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -169,6 +173,21 @@ static void fill_state(int slot, PadData *out, int game_read) {
         }
         if (v.touchpad) touch_click(out, v.touchpad == 2);
         else if (out->buttons & BTN_TOUCHPAD) touch_click(out, 0);
+#ifdef DCP_DASH
+        /* Dungeon Auto Open, as src/runtime_pad.c: the player's own pointer work comes first, and its resting finger and
+         * click only go in while the player leaves the touch surface alone. */
+        if (game_read) {
+            if ((out->buttons & (BTN_L1 | BTN_R1 | BTN_TOUCHPAD)) || out->touch_count || abs(out->right_x - 128) > 48 ||
+                abs(out->right_y - 128) > 48)
+                dungeon_assist_note_user_input();
+            const int assist = dungeon_assist_pad_phase();
+            if (assist && !out->touch_count && !(out->buttons & BTN_TOUCHPAD)) {
+                out->touches[0] = (PadTouch){.x = 960, .y = 471, .id = 6};
+                out->touch_count = 1;
+                if (assist == 2) out->buttons |= BTN_TOUCHPAD;
+            }
+        }
+#endif
     }
     pthread_mutex_unlock(&lock);
     out->connected_count = out->connected;

@@ -55,6 +55,7 @@ extern int dcp_dash_init(void);
 extern void dcp_dash_frame(int width, int height, int down, float x, float y,
                            int pinching, float scale, float focus_x, float focus_y, float pan_x, float pan_y);
 extern int dcp_dash_poll_request(void);
+extern void dcp_dash_pad_touch(int action, int finger, float x, float y, uint64_t time_ns);
 static int latch; /* frames a press stays down, so a tap shorter than a frame is still seen; guarded by lock */
 
 static void upload_pending(void) {
@@ -237,6 +238,13 @@ JNIEXPORT void JNICALL Java_dev_dcpsrc_android_DashPresentation_nativeGesture(
     gesture.x = x;
     gesture.y = y;
     pthread_mutex_unlock(&lock);
+}
+
+/* The touchpad tab's fingers, straight to the game's touch surface. */
+JNIEXPORT void JNICALL Java_dev_dcpsrc_android_DashPresentation_nativePadTouch(
+    JNIEnv *env, jclass cls, jint action, jint finger, jfloat x, jfloat y, jlong time_ms) {
+    (void)env; (void)cls;
+    dcp_dash_pad_touch(action, finger, x, y, (uint64_t)time_ms * 1000000u);
 }
 
 /* Java decodes the image; the pixels are handed to the render thread. */
