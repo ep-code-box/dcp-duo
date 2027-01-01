@@ -13,8 +13,8 @@ NDK=$A/android-ndk-r30
 NDK_VERSION=$(sed -n 's/^dcp.ndkVersion=//p' "$root/android/gradle.properties")
 FEX_COMMIT=f2b679f6028ce1c38875233aecfcf5d3f8ebecec
 ADRENOTOOLS_COMMIT=8fae8ce254dfc1344527e05301e43f37dea2df80
-DASH_UI=${DCP_RUNE_UI:-$HOME/Code/dcp-pc/build-android/rune-ui}
-ICON=${DCP_ICON:-$HOME/Code/dcp-pc/build-android/icon0.png}
+DASH_UI=${DCP_RUNE_UI:-$root/build-android/rune-ui}
+ICON=${DCP_ICON:-$root/build-android/icon0.png}
 TURNIP=${DCP_TURNIP_ASSETS:-$HOME/Code/dcp-android-upstream/duo-turnip/assets}
 export JAVA_HOME=${JAVA_HOME_21:-$(/usr/libexec/java_home -v 21)}
 step() { printf '\n== %s\n' "$*"; }
@@ -25,6 +25,16 @@ step "NDK $NDK_VERSION"
 
 step "FEX ${FEX_COMMIT:0:7}"
 [[ $(git -C "$A/fex" rev-parse HEAD) == "$FEX_COMMIT" ]] || { echo "build/android/fex is not at $FEX_COMMIT" >&2; exit 1; }
+# Regenerate build files from source, including after moving the checkout.
+cmake --fresh -S "$A/fex" -B "$A/fex-out" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_shared \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_FEXCORE_ONLY=ON -DFEXCORE_SMOKE_SOURCE= \
+  -DBUILD_FEXCONFIG=OFF -DBUILD_TESTING=OFF -DBUILD_THUNKS=OFF \
+  -DENABLE_JEMALLOC_GLIBC_ALLOC=OFF -DENABLE_LTO=OFF -DENABLE_OFFLINE_TELEMETRY=OFF \
+  -DENABLE_CCACHE=OFF -DTUNE_CPU=none -DTUNE_ARCH=armv8-a \
+  -DDATA_DIRECTORY=/nonexistent/fex-emu -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  -DPython_EXECUTABLE="$(command -v python3)" >/dev/null
 cmake --build "$A/fex-out" --parallel 8 --target FEXCore Common CommonTools JemallocLibs rpmalloc | tail -1
 printf 'fingerprint=macos\n' > "$A/fex-out/dcp-fex-build.txt"
 mkdir -p "$A/notices/fex"
@@ -49,7 +59,7 @@ if [[ ! -d $AS/.git ]]; then
   git -C "$AS" -c advice.detachedHead=false checkout -q --detach "$ADRENOTOOLS_COMMIT"
   git -C "$AS" submodule update -q --init -- lib/linkernsbypass
 fi
-[[ -f $AB/CMakeCache.txt ]] || cmake -S "$AS" -B "$AB" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+cmake --fresh -S "$AS" -B "$AB" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=30 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384 >/dev/null
 cmake --build "$AB" --target adrenotools hook_impl main_hook | tail -1
