@@ -15,7 +15,6 @@
 | ../dcp-android-assets | 게임에서 추출한 이미지와 조사 자료 |
 | ../dcp-android-upstream/duo-turnip/assets | 현재 APK에 사용하는 드라이버 입력 |
 | ../dcp-android-backups | 세이브 및 원본 자료 백업 |
-| ../dcpport-investigate | 과거 APK·로그·설정 조사 자료. 삭제 여부 미확정 |
 
 주변 폴더는 개발 저장소의 복사본이 아닙니다.
 빌드 파일은 최신 APK와 직전 정상본을 덮어쓰며 관리하고, 소스 복구는 Git 이력을 사용합니다.
